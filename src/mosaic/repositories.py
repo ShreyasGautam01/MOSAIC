@@ -1724,3 +1724,96 @@ def search_attachments(
             (fts_query, workspace_id, limit),
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+def get_attachment_detail(
+    database: Database,
+    workspace_id: str,
+    asset_id: str,
+) -> dict[str, Any] | None:
+    """Return one attachment's source, extraction and relationship provenance."""
+    with closing(database.connect()) as connection:
+        asset_row = connection.execute(
+            """SELECT a.id AS asset_id,a.source_artifact_id,a.archive_path,a.asset_key,
+                      a.original_name,a.extension,a.byte_size,a.sha256,a.zip_crc32,
+                      a.catalog_version,a.catalogued_at,
+                      s.original_filename AS source_filename,s.imported_at AS source_imported_at,
+                      s.parse_status AS source_parse_status,s.retention_state
+               FROM attachment_assets a
+               JOIN source_artifacts s ON s.id=a.source_artifact_id
+               WHERE a.id=? AND a.workspace_id=? AND s.workspace_id=?
+                 AND s.retention_state!='deleted'""",
+            (asset_id, workspace_id, workspace_id),
+        ).fetchone()
+        if not asset_row:
+            return None
+        asset = dict(asset_row)
+
+        metadata_rows = connection.execute(
+            """SELECT id,record_index,provider_file_id,file_name,file_extension,
+                      origination_thread_id,origination_message_id,library_artifact_type,
+                      content_backing_kind,is_visible,asset_match_status,metadata_json
+               FROM attachment_metadata
+               WHERE asset_id=? AND workspace_id=?
+               ORDER BY record_index""",
+            (asset_id, workspace_id),
+        ).fetchall()
+        library_records = []
+        for row in metadata_rows:
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json"))
+            library_records.append(item)
+
+        reference_rows = connection.execute(
+            """SELECT r.id,r.reference_type,r.raw_reference,r.normalized_asset_key,
+                      r.archive_entry_path,r.asset_resolution_status,r.message_resolution_status,
+                      r.provider_conversation_id,r.provider_message_id,r.conversation_id,
+                      r.message_id,r.evidence_json,
+                      c.title AS conversation_title,
+                      m.role AS message_role,m.sequence_no AS message_sequence_no,
+                      m.created_at AS message_created_at,
+                      substr(m.content_text,1,600) AS message_excerpt
+               FROM attachment_references r
+               LEFT JOIN conversations c
+                 ON c.id=r.conversation_id AND c.workspace_id=r.workspace_id
+               LEFT JOIN messages m
+                 ON m.id=r.message_id AND m.conversation_id=c.id
+               WHERE r.asset_id=? AND r.workspace_id=? AND r.source_artifact_id=?
+               ORDER BY r.reference_type,r.created_at,r.id""",
+            (asset_id, workspace_id, asset["source_artifact_id"]),
+        ).fetchall()
+        references = []
+        for row in reference_rows:
+            item = dict(row)
+            item["evidence"] = json.loads(item.pop("evidence_json"))
+            references.append(item)
+
+        extraction_row = connection.execute(
+            """SELECT e.id AS extraction_id,e.extraction_status,e.effective_extension,
+                      e.extractor_name,e.extractor_version,e.extracted_text,e.text_sha256,
+                      e.character_count,e.is_truncated,e.error_code,e.metadata_json,e.extracted_at,
+                      l.linked_at
+               FROM attachment_asset_extractions l
+               JOIN attachment_extractions e ON e.id=l.extraction_id
+               WHERE l.asset_id=? AND l.source_artifact_id=? AND l.workspace_id=?
+               ORDER BY l.linked_at DESC,l.extractor_version DESC
+               LIMIT 1""",
+            (asset_id, asset["source_artifact_id"], workspace_id),
+        ).fetchone()
+        extraction = None
+        if extraction_row:
+            extraction = dict(extraction_row)
+            extraction["metadata"] = json.loads(extraction.pop("metadata_json"))
+
+        indexed = connection.execute(
+            "SELECT 1 FROM attachments_fts WHERE asset_id=? LIMIT 1",
+            (asset_id,),
+        ).fetchone() is not None
+
+        return {
+            "asset": asset,
+            "library_records": library_records,
+            "references": references,
+            "extraction": extraction,
+            "is_indexed": indexed,
+        }
