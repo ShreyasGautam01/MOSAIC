@@ -126,6 +126,7 @@ def _parse_mapping_conversation(raw: dict[str, Any]) -> CanonicalConversation:
         parent_provider_id = node_to_provider_id.get(str(parent_id)) if parent_id else None
         metadata = _safe_metadata(message.get("metadata"))
         metadata["node_id"] = node_id
+        metadata["parent_node_id"] = str(parent_id) if parent_id is not None else None
         messages.append(
             CanonicalMessage(
                 provider_message_id=node_to_provider_id[node_id],

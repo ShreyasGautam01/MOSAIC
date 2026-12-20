@@ -214,15 +214,24 @@ def persist_import(
                     now, content_hash, json_compact(conversation.metadata),
                 ),
             )
-            message_id_by_provider: dict[str, str] = {}
-            deferred_parents: list[tuple[str, str]] = []
+            message_id_by_node: dict[str, str] = {}
+            message_ids_by_provider: dict[str, list[str]] = {}
+            deferred_parents: list[tuple[str, str | None, str | None]] = []
             for message in conversation.messages:
                 message_id = new_id()
                 provider_message_id = message.provider_message_id or message_id
-                message_id_by_provider[provider_message_id] = message_id
                 metadata = dict(message.metadata)
-                if message.parent_provider_message_id:
-                    deferred_parents.append((message_id, message.parent_provider_message_id))
+                node_id = metadata.get("node_id")
+                parent_node_id = metadata.get("parent_node_id")
+                if node_id is not None:
+                    message_id_by_node[str(node_id)] = message_id
+                message_ids_by_provider.setdefault(provider_message_id, []).append(message_id)
+                if parent_node_id is not None or message.parent_provider_message_id:
+                    deferred_parents.append((
+                        message_id,
+                        str(parent_node_id) if parent_node_id is not None else None,
+                        message.parent_provider_message_id,
+                    ))
                 content_hash_message = hashlib.sha256(message.content_text.encode("utf-8")).hexdigest()
                 connection.execute(
                     """INSERT INTO messages(
@@ -238,8 +247,14 @@ def persist_import(
                         json_compact(metadata),
                     ),
                 )
-            for child_id, parent_provider_id in deferred_parents:
-                parent_id = message_id_by_provider.get(parent_provider_id)
+            for child_id, parent_node_id, parent_provider_id in deferred_parents:
+                parent_id: str | None = None
+                if parent_node_id is not None:
+                    parent_id = message_id_by_node.get(parent_node_id)
+                elif parent_provider_id:
+                    candidates = message_ids_by_provider.get(parent_provider_id, [])
+                    if len(candidates) == 1:
+                        parent_id = candidates[0]
                 if parent_id and parent_id != child_id:
                     connection.execute(
                         "UPDATE messages SET parent_message_id=? WHERE id=?",
@@ -678,3 +693,336 @@ def get_knowledge_sources(database: Database, knowledge_id: str) -> list[dict[st
             (knowledge_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+def create_chatgpt_archive_import_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    filename: str,
+    storage_relpath: str,
+    sha256: str,
+    byte_size: int,
+    entry_paths: list[str],
+) -> tuple[str, str, bool]:
+    """Create or find a resumable ChatGPT archive import.
+
+    Returns (source_artifact_id, job_id, already_complete).
+    """
+    now = utc_now()
+    initial_payload = {
+        "entry_paths": entry_paths,
+        "next_entry_index": 0,
+        "conversation_count": 0,
+        "message_count": 0,
+        "warnings": [],
+    }
+    with database.transaction() as connection:
+        existing = connection.execute(
+            """SELECT id,parse_status,storage_relpath FROM source_artifacts
+               WHERE workspace_id=? AND sha256=?""",
+            (workspace_id, sha256),
+        ).fetchone()
+        if existing:
+            artifact_id = str(existing["id"])
+            job = connection.execute(
+                """SELECT id,payload_json,status FROM processing_jobs
+                   WHERE workspace_id=? AND job_type='chatgpt_archive_import'
+                     AND entity_id=? ORDER BY created_at DESC LIMIT 1""",
+                (workspace_id, artifact_id),
+            ).fetchone()
+            if existing["parse_status"] in {"complete", "partial"}:
+                if job and job["status"] == "completed":
+                    return artifact_id, str(job["id"]), True
+            if job:
+                payload = json.loads(job["payload_json"])
+                if payload.get("entry_paths") != entry_paths:
+                    raise ValueError("Stored import manifest does not match the source archive")
+                return artifact_id, str(job["id"]), False
+            job_id = new_id()
+            connection.execute(
+                """INSERT INTO processing_jobs(
+                    id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                    payload_json,created_at,updated_at
+                ) VALUES (?,?, 'chatgpt_archive_import',?,'queued',0,0,10,?,?,?)""",
+                (job_id, workspace_id, artifact_id, json_compact(initial_payload), now, now),
+            )
+            return artifact_id, job_id, False
+
+        artifact_id = new_id()
+        job_id = new_id()
+        connection.execute(
+            """INSERT INTO source_artifacts(
+                id,workspace_id,provider,source_type,original_filename,storage_relpath,
+                sha256,byte_size,mime_type,imported_at,parser_name,parser_version,
+                parse_status,policy_status,retention_state,metadata_json
+            ) VALUES (?,?, 'chatgpt','archive',?,?,?,?,?,?,?,?,'processing',
+                      'unreviewed','retain',?)""",
+            (
+                artifact_id, workspace_id, filename, storage_relpath, sha256, byte_size,
+                "application/zip", now, "chatgpt_export_batches", "0.2.0",
+                json_compact({"conversation_files": entry_paths}),
+            ),
+        )
+        connection.execute(
+            """INSERT INTO processing_jobs(
+                id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                payload_json,created_at,updated_at
+            ) VALUES (?,?, 'chatgpt_archive_import',?,'queued',0,0,10,?,?,?)""",
+            (job_id, workspace_id, artifact_id, json_compact(initial_payload), now, now),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.created','source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, artifact_id,
+                json_compact({"provider": "chatgpt", "conversation_files": len(entry_paths),
+                              "byte_size": byte_size}),
+                now,
+            ),
+        )
+    return artifact_id, job_id, False
+
+
+def get_chatgpt_archive_import_job(
+    database: Database, *, workspace_id: str, job_id: str
+) -> dict[str, Any] | None:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            """SELECT id,entity_id,status,progress,attempts,max_attempts,
+                      error_code,error_message_safe,payload_json
+               FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='chatgpt_archive_import'""",
+            (job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["payload"] = json.loads(result.pop("payload_json"))
+        return result
+
+
+def begin_chatgpt_archive_import_job(
+    database: Database, *, workspace_id: str, job_id: str
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        row = connection.execute(
+            """SELECT status,attempts,max_attempts FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='chatgpt_archive_import'""",
+            (job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            raise LookupError("Archive import job was not found")
+        if row["status"] == "completed":
+            return
+        if int(row["attempts"]) >= int(row["max_attempts"]):
+            raise RuntimeError("Archive import reached its retry limit")
+        connection.execute(
+            """UPDATE processing_jobs
+               SET status='running',attempts=attempts+1,started_at=COALESCE(started_at,?),
+                   updated_at=?,error_code=NULL,error_message_safe=NULL
+               WHERE id=? AND workspace_id=?""",
+            (now, now, job_id, workspace_id),
+        )
+
+
+def persist_chatgpt_archive_batch(
+    database: Database,
+    *,
+    workspace_id: str,
+    artifact_id: str,
+    job_id: str,
+    expected_entry_index: int,
+    entry_count: int,
+    entry_path: str,
+    conversations: list[CanonicalConversation],
+    parser_warnings: list[str],
+) -> bool:
+    """Persist one JSON batch and advance its resume cursor atomically.
+
+    Returns False when another worker has already advanced this job beyond the
+    supplied batch. A crash cannot commit the rows without committing the cursor.
+    """
+    now = utc_now()
+    with database.transaction() as connection:
+        job = connection.execute(
+            """SELECT payload_json,status FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND entity_id=?
+                 AND job_type='chatgpt_archive_import'""",
+            (job_id, workspace_id, artifact_id),
+        ).fetchone()
+        if not job:
+            raise LookupError("Archive import job was not found")
+        payload = json.loads(job["payload_json"])
+        current_index = int(payload.get("next_entry_index", 0))
+        if current_index > expected_entry_index:
+            return False
+        if current_index < expected_entry_index:
+            raise RuntimeError("Archive import resume cursor moved unexpectedly")
+        if job["status"] not in {"running", "queued"}:
+            raise RuntimeError("Archive import job is not in a runnable state")
+
+        inserted_conversations = 0
+        inserted_messages = 0
+        for conversation in conversations:
+            provider_conversation_id = conversation.provider_conversation_id
+            if provider_conversation_id is not None:
+                exists = connection.execute(
+                    """SELECT 1 FROM conversations
+                       WHERE source_artifact_id=? AND provider_conversation_id=?""",
+                    (artifact_id, provider_conversation_id),
+                ).fetchone()
+                if exists:
+                    payload.setdefault("warnings", []).append(
+                        f"Duplicate conversation ID skipped in {entry_path}."
+                    )
+                    continue
+
+            conversation_id = new_id()
+            content_hash = hashlib.sha256(
+                "\n".join(message.content_text for message in conversation.messages).encode("utf-8")
+            ).hexdigest()
+            connection.execute(
+                """INSERT INTO conversations(
+                    id,workspace_id,source_artifact_id,provider,provider_conversation_id,
+                    title,started_at,ended_at,imported_at,content_hash,metadata_json
+                ) VALUES (?,?,?,'chatgpt',?,?,?,?,?,?,?)""",
+                (
+                    conversation_id, workspace_id, artifact_id, provider_conversation_id,
+                    conversation.title,
+                    conversation.started_at.isoformat() if conversation.started_at else None,
+                    conversation.ended_at.isoformat() if conversation.ended_at else None,
+                    now, content_hash, json_compact(conversation.metadata),
+                ),
+            )
+
+            message_id_by_node: dict[str, str] = {}
+            message_ids_by_provider: dict[str, list[str]] = {}
+            deferred_parents: list[tuple[str, str | None, str | None]] = []
+            for message in conversation.messages:
+                message_id = new_id()
+                provider_message_id = message.provider_message_id or message_id
+                metadata = dict(message.metadata)
+                node_id = metadata.get("node_id")
+                parent_node_id = metadata.get("parent_node_id")
+                if node_id is not None:
+                    message_id_by_node[str(node_id)] = message_id
+                message_ids_by_provider.setdefault(provider_message_id, []).append(message_id)
+                content_hash_message = hashlib.sha256(
+                    message.content_text.encode("utf-8")
+                ).hexdigest()
+                connection.execute(
+                    """INSERT INTO messages(
+                        id,conversation_id,provider_message_id,parent_message_id,sequence_no,
+                        role,author_label,model_label,created_at,content_text,content_hash,
+                        modality,metadata_json
+                    ) VALUES (?,?,?,NULL,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        message_id, conversation_id, provider_message_id, message.sequence_no,
+                        message.role, message.author_label, message.model_label,
+                        message.created_at.isoformat() if message.created_at else None,
+                        message.content_text, content_hash_message, message.modality,
+                        json_compact(metadata),
+                    ),
+                )
+                if parent_node_id is not None or message.parent_provider_message_id:
+                    deferred_parents.append((
+                        message_id,
+                        str(parent_node_id) if parent_node_id is not None else None,
+                        message.parent_provider_message_id,
+                    ))
+                inserted_messages += 1
+
+            for child_id, parent_node_id, parent_provider_id in deferred_parents:
+                parent_id: str | None = None
+                if parent_node_id is not None:
+                    parent_id = message_id_by_node.get(parent_node_id)
+                elif parent_provider_id:
+                    candidates = message_ids_by_provider.get(parent_provider_id, [])
+                    if len(candidates) == 1:
+                        parent_id = candidates[0]
+                if parent_id and parent_id != child_id:
+                    connection.execute(
+                        "UPDATE messages SET parent_message_id=? WHERE id=?",
+                        (parent_id, child_id),
+                    )
+            inserted_conversations += 1
+
+        payload["next_entry_index"] = expected_entry_index + 1
+        payload["conversation_count"] = int(payload.get("conversation_count", 0)) + inserted_conversations
+        payload["message_count"] = int(payload.get("message_count", 0)) + inserted_messages
+        if parser_warnings:
+            payload.setdefault("warnings", []).extend(
+                f"{entry_path}: {warning}" for warning in parser_warnings
+            )
+        completed = payload["next_entry_index"] >= entry_count
+        progress = payload["next_entry_index"] / max(entry_count, 1)
+        connection.execute(
+            """UPDATE processing_jobs
+               SET payload_json=?,progress=?,status=?,updated_at=?,completed_at=?
+               WHERE id=? AND workspace_id=?""",
+            (
+                json_compact(payload), progress, "completed" if completed else "running",
+                now, now if completed else None, job_id, workspace_id,
+            ),
+        )
+        if completed:
+            parse_status = "partial" if payload.get("warnings") else "complete"
+            connection.execute(
+                """UPDATE source_artifacts SET parse_status=?,metadata_json=?
+                   WHERE id=? AND workspace_id=?""",
+                (
+                    parse_status,
+                    json_compact({
+                        "conversation_files": payload.get("entry_paths", []),
+                        "warnings": payload.get("warnings", []),
+                        "conversation_count": payload["conversation_count"],
+                        "message_count": payload["message_count"],
+                    }),
+                    artifact_id, workspace_id,
+                ),
+            )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.batch_committed','source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, artifact_id,
+                json_compact({
+                    "entry": entry_path, "entry_index": expected_entry_index,
+                    "conversations": inserted_conversations, "messages": inserted_messages,
+                    "progress": progress,
+                }),
+                now,
+            ),
+        )
+        return True
+
+
+def fail_chatgpt_archive_import_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    artifact_id: str,
+    job_id: str,
+    error_code: str,
+    safe_message: str,
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS count FROM conversations WHERE source_artifact_id=?",
+            (artifact_id,),
+        ).fetchone()
+        parse_status = "partial" if row and int(row["count"]) else "failed"
+        connection.execute(
+            """UPDATE processing_jobs
+               SET status='failed',error_code=?,error_message_safe=?,updated_at=?
+               WHERE id=? AND workspace_id=?""",
+            (error_code[:80], safe_message[:500], now, job_id, workspace_id),
+        )
+        connection.execute(
+            "UPDATE source_artifacts SET parse_status=? WHERE id=? AND workspace_id=?",
+            (parse_status, artifact_id, workspace_id),
+        )
