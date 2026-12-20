@@ -218,7 +218,9 @@ def _extract_docx(
             status="corrupt", error_code="docx_container_invalid"
         )
 
-    if _XML_DTD_PATTERN.search(xml_bytes):
+    # DOCX XML may be UTF-8 or UTF-16. Removing NUL bytes first makes the
+    # declaration guard work for both byte encodings before ElementTree sees it.
+    if _XML_DTD_PATTERN.search(xml_bytes.replace(b"\\x00", b"")):
         return AttachmentExtractionResult(
             status="corrupt", error_code="docx_dtd_not_allowed"
         )
@@ -630,7 +632,7 @@ def extract_chatgpt_attachment_text(
             extractor_name=EXTRACTOR_NAME,
             extractor_version=extractor_version,
         )
-    except (LookupError, ValueError) as exc:
+    except (LookupError, ValueError, PermissionError) as exc:
         raise ChatGPTAttachmentExtractionError(str(exc)) from exc
 
     return ChatGPTAttachmentExtractionOutcome(
