@@ -189,7 +189,7 @@ def test_extracts_txt_docx_pdf_and_deduplicates_identical_content(tmp_path) -> N
         settings,
         workspace_id,
         imported,
-        max_asset_bytes=1024 * 1024,
+        max_asset_bytes=1024,
         max_total_bytes=2 * 1024 * 1024,
     )
 
