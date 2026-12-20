@@ -256,3 +256,15 @@
   .attachment-detail-panel { width: 100%; padding: 17px; }
   .attachment-detail-grid { grid-template-columns: 1fr; }
 }
+
+
+.attachment-loading-panel {
+  width: min(520px, 92vw);
+  margin: auto;
+  padding: 22px;
+}
+.attachment-loading-panel .loading-inline {
+  margin-top: 20px;
+  color: #9eafbd;
+  font-size: 10px;
+}
