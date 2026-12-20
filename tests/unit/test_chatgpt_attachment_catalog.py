@@ -177,10 +177,11 @@ def test_catalogs_assets_and_library_metadata_without_extracting(tmp_path) -> No
     assert json.loads(source["metadata_json"])["attachment_catalog"]["asset_count"] == 3
 
     # The only managed payload remains the original source archive; no extraction occurred.
-    source_row = connection.execute(
-        "SELECT storage_relpath FROM source_artifacts WHERE id=?",
-        (imported.source_artifact_id,),
-    ).fetchone()
+    with database.connect() as connection:
+        source_row = connection.execute(
+            "SELECT storage_relpath FROM source_artifacts WHERE id=?",
+            (imported.source_artifact_id,),
+        ).fetchone()
     managed_archive = settings.data_dir / source_row["storage_relpath"]
     assert managed_archive.is_file()
     assert not (settings.data_dir / "file-a.dat").exists()
