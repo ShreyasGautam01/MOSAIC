@@ -12,3 +12,88 @@
 .policy-record small, .policy-record p { color: var(--muted); line-height: 1.5; }
 .policy-record a { color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
 .candidate-approved { color: #16845d; background: #e6f6ef; }
+
+.search-modes {
+  display: flex;
+  gap: 6px;
+  margin: -5px 0 13px;
+}
+.search-modes button {
+  border: 1px solid #2a3b49;
+  border-radius: 7px;
+  background: #121c26;
+  color: #91a3b4;
+  padding: 7px 12px;
+  font-size: 10px;
+}
+.search-modes button.active {
+  border-color: #39748a;
+  background: #1a3543;
+  color: #c9edf5;
+}
+.search-permission-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border: 1px solid #5d4c2c;
+  border-radius: 8px;
+  background: #282218;
+  color: #d8c18e;
+  font-size: 10px;
+  line-height: 1.5;
+}
+.search-permission-note span { flex: 1; min-width: 200px; }
+.search-permission-note button { color: #edce8b; }
+.search-empty {
+  margin: 0;
+  padding: 12px 3px 3px;
+  border-top: 1px solid #25313e;
+  color: #8799aa;
+  font-size: 10px;
+  line-height: 1.6;
+}
+.attachment-search-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 3px;
+  border-top: 1px solid #25313e;
+}
+.attachment-search-icon {
+  width: 31px;
+  height: 31px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: #1b3542;
+  color: #8bc6d6;
+}
+.attachment-search-main { min-width: 0; }
+.attachment-search-main b,
+.attachment-search-main small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.attachment-search-main b {
+  color: #dce6ef;
+  font-size: 11px;
+}
+.attachment-search-main small {
+  margin-top: 4px;
+  color: #8294a7;
+  font-size: 9px;
+}
+.attachment-search-main p {
+  margin: 7px 0 0;
+  color: #a4b3c1;
+  font-size: 10px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.indexing-settings { margin-bottom: 17px; }
+.indexing-settings .permission-row { margin-top: 2px; }

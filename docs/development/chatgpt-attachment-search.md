@@ -60,3 +60,15 @@ It is workspace-scoped and limits results to 1-100.
 
 FTS5 uses token-based lexical matching. A query with multiple terms requires all terms,
 matching the existing message and knowledge search convention.
+
+
+## Desktop application
+
+The Conversations workspace has separate **Messages** and **Attachments** search modes.
+The Settings workspace exposes the ChatGPT full-text indexing permission. It is disabled
+by default. Switching it on affects all ChatGPT sources in the workspace: original
+conversation messages, searchable knowledge text, and extracted attachment text.
+Switching it off removes the corresponding ChatGPT FTS rows.
+
+The attachment mode reports the filename, type, size, source archive and an extracted-text
+excerpt. It does not expose a binary download or preview in this slice.

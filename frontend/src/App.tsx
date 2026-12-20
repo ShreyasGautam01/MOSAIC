@@ -16,6 +16,8 @@ type Health = { status: string; version: string; local_model_configured: boolean
 type ProviderPolicy = {
   provider: string; policy_status: string; policy_url: string | null;
   policy_version: string | null; reviewed_at: string | null; notes: string;
+  allow_store?: boolean; allow_index?: boolean; allow_derive?: boolean;
+  allow_strategy_analysis?: boolean; allow_cross_provider_transfer?: boolean;
 };
 type Tab = 'overview' | 'imports' | 'conversations' | 'knowledge' | 'settings';
 const API = 'http://127.0.0.1:8765/api/v1';
@@ -37,6 +39,9 @@ export default function App() {
   const [detail, setDetail] = useState<any>(null);
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [attachmentSearchResults, setAttachmentSearchResults] = useState<any[]>([]);
+  const [searchMode, setSearchMode] = useState<'messages' | 'attachments'>('messages');
+  const [searchSubmitted, setSearchSubmitted] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [confirmStore, setConfirmStore] = useState(false);
   const [allowIndex, setAllowIndex] = useState(false);
@@ -112,10 +117,43 @@ export default function App() {
   };
 
   const search = async () => {
-    if (!query.trim()) { setSearchResults([]); return; }
+    if (!query.trim()) {
+      setSearchResults([]); setAttachmentSearchResults([]); setSearchSubmitted(false); return;
+    }
     setError('');
-    try { setSearchResults(await request<any[]>(`/search?q=${encodeURIComponent(query)}`)); }
-    catch (e) { setError((e as Error).message); }
+    try {
+      if (searchMode === 'attachments') {
+        setAttachmentSearchResults(await request<any[]>(`/search/attachments?q=${encodeURIComponent(query)}`));
+        setSearchResults([]);
+      } else {
+        setSearchResults(await request<any[]>(`/search?q=${encodeURIComponent(query)}`));
+        setAttachmentSearchResults([]);
+      }
+      setSearchSubmitted(true);
+    } catch (e) { setError((e as Error).message); }
+  };
+
+  const updateChatGPTIndexPermission = async (enabled: boolean) => {
+    const current = providerPolicies.find((item) => item.provider === 'chatgpt');
+    setBusy(true); setError(''); setNotice('');
+    try {
+      await request('/settings/providers/chatgpt/permissions', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          allow_store: Boolean(current?.allow_store),
+          allow_index: enabled,
+          allow_derive: Boolean(current?.allow_derive),
+          allow_strategy_analysis: Boolean(current?.allow_strategy_analysis),
+          allow_cross_provider_transfer: Boolean(current?.allow_cross_provider_transfer),
+        }),
+      });
+      setNotice(enabled
+        ? 'ChatGPT full-text indexing enabled. Existing and future messages, knowledge text and extracted attachment text may be indexed locally.'
+        : 'ChatGPT full-text indexing disabled. ChatGPT message, knowledge and attachment full-text indexes were cleared.');
+      await refresh();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   };
 
   const prepareAnalysis = async () => {
@@ -218,8 +256,14 @@ export default function App() {
         </>}
         {tab === 'conversations' && <>
           <div className="page-title"><div className="eyebrow">SOURCE LIBRARY</div><h1>Conversations</h1><p>Search original messages and open their source context.</p></div>
-          <div className="searchbar"><Search size={17}/><input value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && search()} placeholder="Search concepts, questions or exact phrases…"/><button onClick={search}>Search</button></div>
-          {searchResults.length > 0 && <div className="search-results"><div className="subheading">Search results</div>{searchResults.map((result) => <button className="search-result" key={result.message_id} onClick={() => openConversation(result.conversation_id)}><span className="result-role">{result.role}</span><span><b>{result.title}</b><small>{result.excerpt}</small></span></button>)}</div>}
+          <div className="searchbar"><Search size={17}/><input value={query} onChange={(e) => {setQuery(e.target.value);setSearchSubmitted(false);}} onKeyDown={(e) => e.key === 'Enter' && search()} placeholder={searchMode === 'messages' ? "Search original messages…" : "Search extracted attachment text…"}/><button onClick={search}>Search</button></div>
+          <div className="search-modes" role="group" aria-label="Search source">
+            <button className={searchMode === 'messages' ? 'active' : ''} onClick={() => {setSearchMode('messages');setSearchResults([]);setAttachmentSearchResults([]);setSearchSubmitted(false);}}>Messages</button>
+            <button className={searchMode === 'attachments' ? 'active' : ''} onClick={() => {setSearchMode('attachments');setSearchResults([]);setAttachmentSearchResults([]);setSearchSubmitted(false);}}>Attachments</button>
+          </div>
+          {searchMode === 'attachments' && !providerPolicies.find((item) => item.provider === 'chatgpt')?.allow_index && <div className="search-permission-note"><ShieldCheck size={16}/><span>Attachment search is disabled until ChatGPT full-text indexing is enabled. This setting also indexes ChatGPT messages and knowledge text.</span><button className="text-button" onClick={() => setTab('settings')}>Open Settings</button></div>}
+          {searchSubmitted && searchMode === 'messages' && <div className="search-results"><div className="subheading">Message results · {searchResults.length}</div>{searchResults.length ? searchResults.map((result) => <button className="search-result" key={result.message_id} onClick={() => openConversation(result.conversation_id)}><span className="result-role">{result.role}</span><span><b>{result.title}</b><small>{result.excerpt}</small></span></button>) : <p className="search-empty">No matching messages.</p>}</div>}
+          {searchSubmitted && searchMode === 'attachments' && <div className="search-results"><div className="subheading">Attachment results · {attachmentSearchResults.length}</div>{attachmentSearchResults.length ? attachmentSearchResults.map((result) => <article className="attachment-search-result" key={result.asset_id}><div className="attachment-search-icon"><FileText size={17}/></div><div className="attachment-search-main"><b>{result.file_name || result.archive_path}</b><small>{result.file_extension} · {(result.byte_size / 1024).toFixed(1)} KB · {result.source_filename || 'ChatGPT archive'}</small><p>{result.excerpt}</p></div></article>) : <p className="search-empty">No matching extracted attachments. Check that the archive has been catalogued, text extraction has completed, and ChatGPT indexing is enabled.</p>}</div>}
           <div className="library-layout"><div><ConversationList conversations={conversations} onSelect={openConversation} selected={selected}/></div>{detail ? <section className="panel detail-panel"><div className="detail-heading"><div><div className="eyebrow">{detail.provider}</div><h2>{detail.title}</h2><p>{detail.messages.length} messages · source preserved</p></div><button className="icon-button" onClick={() => {setDetail(null);setSelected(null);setAnalysisPacket('');setAnalysisHandoffId('');setAnalysisJsonText('');setAnalysisManualConfirmed(false);setAnalysisStorageConfirmed(false);}}>×</button></div><div className="message-list">{detail.messages.map((message: any) => <div className={`message message-${message.role}`} key={message.id}><div className="message-meta"><span>{message.role}</span><code>#{message.sequence_no}</code></div><p>{message.content_text || `[${message.modality} content not decoded]`}</p><code className="message-id">{message.id}</code></div>)}</div><div className="handoff-tools">{health?.local_model_configured && <button className="secondary" disabled={busy} onClick={analyseLocal}><BrainCircuit size={15}/> Analyse with local model</button>}<label>Analysis destination<select value={destination} onChange={(e) => {setDestination(e.target.value); setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText(''); setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false);}}><option value="manual">Manual analysis</option><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option></select></label><button className="secondary" disabled={busy} onClick={prepareAnalysis}><Sparkles size={15}/> Prepare analysis prompt</button>{analysisPacket && <div className="packet-box"><div className="packet-head"><b>Source-grounded analysis prompt</b><button className="text-button" onClick={copyPacket}><Copy size={14}/> Copy</button></div><textarea readOnly value={analysisPacket}/><small>Handoff expires after 24 hours and can be used once. Review the prompt before transferring it. Cross-provider use requires source and destination policy review.</small><div className="packet-head response-heading"><b>Paste the model's JSON response</b></div><textarea className="response-input" value={analysisJsonText} onChange={(e) => setAnalysisJsonText(e.target.value)} placeholder={`{
   "summary": "...",
   "items": []
@@ -233,6 +277,16 @@ export default function App() {
         {tab === 'settings' && <>
           <div className="page-title"><div className="eyebrow">PRIVACY & GOVERNANCE</div><h1>Provider policy reviews</h1><p>Record your review of the provider terms relevant to the operations you intend to perform.</p></div>
           <div className="knowledge-notice"><ShieldCheck size={17}/><span>Mosaic records your attestation and the policy reference. It does not interpret provider terms or provide legal advice. Unreviewed, restricted, and prohibited providers cannot participate in cross-provider handoffs.</span></div>
+          <section className="panel indexing-settings">
+            <div className="panel-title"><div className="panel-icon"><Search size={19}/></div><div><h2>Local full-text indexing</h2><p>Control whether ChatGPT source text is added to the local search indexes.</p></div></div>
+            <Check
+              checked={Boolean(providerPolicies.find((item) => item.provider === 'chatgpt')?.allow_index)}
+              onChange={updateChatGPTIndexPermission}
+              title="Enable ChatGPT full-text indexing"
+              desc="Provider-wide setting: indexes imported messages, searchable knowledge text and extracted attachment text. Turning it off removes those ChatGPT FTS entries. It does not enable embeddings or semantic analysis."
+            />
+            <div className="policy-note"><ShieldCheck size={16}/><span>Off by default. Enabling this setting affects all ChatGPT source records in this workspace, not attachments alone. Extracted attachment text remains stored locally either way.</span></div>
+          </section>
           <div className="import-layout">
             <section className="panel upload-panel">
               <div className="panel-title"><div className="panel-icon"><ShieldCheck size={19}/></div><div><h2>Record a policy review</h2><p>Review the provider's current terms independently before enabling transfers.</p></div></div>
