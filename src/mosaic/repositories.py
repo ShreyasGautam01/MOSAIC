@@ -1685,3 +1685,42 @@ def finalize_chatgpt_attachment_extraction(
             ),
         )
         return counts
+
+
+def search_attachments(
+    database: Database,
+    workspace_id: str,
+    query: str,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """Search extracted attachment text only when the provider index permission is active."""
+    import re
+
+    terms = re.findall(r"[\w-]{2,80}", query, flags=re.UNICODE)[:12]
+    if not terms:
+        return []
+    fts_query = " AND ".join(f'"{term.replace(chr(34), "")}"' for term in terms)
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            """SELECT a.id AS asset_id,a.source_artifact_id,
+                      s.original_filename AS source_filename,
+                      attachments_fts.original_name AS file_name,
+                      attachments_fts.extension AS file_extension,
+                      a.archive_path,a.byte_size,
+                      substr(attachments_fts.content_text,1,360) AS excerpt,
+                      bm25(attachments_fts) AS rank
+               FROM attachments_fts
+               JOIN attachment_assets a ON a.id=attachments_fts.asset_id
+               JOIN source_artifacts s ON s.id=a.source_artifact_id
+               JOIN provider_policies p
+                 ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+               WHERE attachments_fts MATCH ?
+                 AND s.workspace_id=?
+                 AND s.provider='chatgpt'
+                 AND s.retention_state!='deleted'
+                 AND p.product='consumer_chat'
+                 AND p.allow_index=1
+               ORDER BY rank LIMIT ?""",
+            (fts_query, workspace_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]

@@ -29,6 +29,7 @@ from mosaic.repositories import (
     record_provider_policy_review,
     record_user_permissions,
     require_provider_transfer_review,
+    search_attachments,
     search_messages,
 )
 from mosaic.schemas import (
@@ -273,6 +274,14 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         if not 1 <= limit <= 100:
             raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
         return search_messages(database, workspace_id(), q, limit)
+
+    @app.get("/api/v1/search/attachments")
+    def search_attachments_route(q: str, limit: int = 30) -> list[dict[str, Any]]:
+        if len(q) > 300:
+            raise HTTPException(status_code=400, detail="Search query is too long")
+        if not 1 <= limit <= 100:
+            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
+        return search_attachments(database, workspace_id(), q, limit)
 
     @app.get("/api/v1/search/knowledge")
     def search_knowledge_route(q: str, limit: int = 30) -> list[dict[str, Any]]:

@@ -86,5 +86,7 @@ Local extraction requires --confirm-extraction.
 ## Explicit non-goals
 
 This command does not create FTS entries, embeddings, semantic summaries, OCR or
-transcripts. It does not preview media or extract nested archives. Search indexing and
-semantic derivation remain separate permission-gated operations.
+transcripts. It does not preview media or extract nested archives. Optional attachment
+search is a separate provider-permission-gated step; see
+[ChatGPT attachment search](chatgpt-attachment-search.md). Semantic derivation remains
+a separate permission-gated operation.
