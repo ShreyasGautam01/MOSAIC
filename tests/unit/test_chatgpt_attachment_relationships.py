@@ -257,9 +257,10 @@ def test_duplicate_provider_message_ids_are_ambiguous_for_library_origin(tmp_pat
 
     outcome = _resolve(database, settings, workspace_id, imported)
 
-    assert outcome.message_pointer_references == 1
+    # The first message has both a content pointer and a metadata attachment pointer.
+    assert outcome.message_pointer_references == 2
     assert outcome.library_origin_references == 1
-    assert outcome.messages_resolved == 1
+    assert outcome.messages_resolved == 2
     assert outcome.messages_ambiguous == 1
 
     with database.connect() as connection:
@@ -276,9 +277,9 @@ def test_duplicate_provider_message_ids_are_ambiguous_for_library_origin(tmp_pat
             (imported.source_artifact_id,),
         ).fetchone()
 
-    assert len(pointers) == 1
-    assert pointers[0]["message_id"] is not None
-    assert pointers[0]["message_resolution_status"] == "resolved"
+    assert len(pointers) == 2
+    assert all(row["message_id"] is not None for row in pointers)
+    assert all(row["message_resolution_status"] == "resolved" for row in pointers)
     assert origin["message_id"] is None
     assert origin["message_resolution_status"] == "message_ambiguous"
 
@@ -350,9 +351,11 @@ def test_zero_attachment_catalog_is_a_valid_noop(tmp_path) -> None:
     outcome = _resolve(database, settings, workspace_id, imported)
 
     assert catalogued.asset_count == 0
-    assert outcome.total_references == 0
-    assert outcome.assets_resolved == 0
-    assert outcome.messages_resolved == 0
+    # Source pointers are still retained even when no physical assets are present.
+    assert outcome.total_references == 2
+    assert outcome.message_pointer_references == 2
+    assert outcome.assets_not_found == 2
+    assert outcome.messages_resolved == 2
 
 
 def test_relationship_resolution_requires_explicit_confirmation(tmp_path) -> None:
