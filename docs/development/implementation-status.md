@@ -7,6 +7,10 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Local FastAPI application factory; loopback-only settings validation and trusted-host/origin checks.
 - SQLite database migration runner, foreign-key enforcement, WAL mode, FTS5 checks, and explicit schema migrations.
 - ChatGPT export ZIP/JSON parsing for tested common mapping/flat shapes.
+- Read-only ChatGPT archive preflight for legacy and numbered conversation JSON files, asset filename mappings, library metadata, export manifests, archive safety, and optional chunked SHA-256 duplicate detection.
+- Resumable local ChatGPT archive import CLI that retains a managed content-addressed source ZIP and commits one numbered conversation JSON file per SQLite transaction.
+- Import-job checkpoint and conversation/message writes are committed atomically, allowing the same command to resume after interruption without reinserting completed batches.
+- Mapping-node-based parent resolution preserves branch links even when provider message IDs repeat.
 - Manual TXT/Markdown transcript import.
 - ZIP safety validation with no filesystem extraction.
 - Content-addressed original source storage and exact-file duplicate detection.
@@ -27,7 +31,9 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 ## Not implemented yet
 
 - Claude and Gemini export adapters. These require real, redacted, versioned fixtures before claims of support.
-- Streaming/chunked import and background job execution for very large archives.
+- Browser-based large-file upload, API job polling, background worker lifecycle, and import-progress UI; the current resumable import path is a local CLI.
+- Attachment catalog and attachment-to-conversation/message relationship recovery; current ChatGPT import preserves attachment bytes inside the original source ZIP without extracting or indexing them.
+- Individual attachment content-addressed deduplication and document text extraction.
 - Dependency-aware source deletion and full data-retention UI.
 - Semantic embeddings, vector retrieval, knowledge graph relationship suggestions, and cross-conversation consolidation.
 - Rich episode-level analysis, disagreement resolution, strategy comparison, and model performance ledger.
@@ -43,3 +49,4 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - GitHub Actions run [41818979251](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/41818979251): Ruff, bytecode compilation, and all 34 backend tests passed on Python 3.11, 3.12, and 3.13.
 - The same CI run successfully installed frontend dependencies, passed the TypeScript typecheck, and produced a Vite production build.
 - The preparation environment cannot resolve `registry.npmjs.org`, so a frontend `package-lock.json` has not yet been generated. CI success verifies the current install/build, but the transitive dependency graph is not yet pinned for reproducible local installs.
+- GitHub Actions run [50669302436](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50669302436) for the resumable archive-import slice: 46 tests passed on Python 3.11; Python 3.12/3.13 backend jobs and frontend typecheck/build passed.

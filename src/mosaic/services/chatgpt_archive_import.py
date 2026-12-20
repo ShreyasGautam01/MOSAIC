@@ -74,6 +74,17 @@ def _copy_and_hash_archive(source: Path, data_dir: Path) -> tuple[str, str, int]
             raise ChatGPTArchiveImportError(
                 "A content-addressed source file exists with an unexpected size."
             )
+        stored_digest = hashlib.sha256()
+        with target.open("rb") as stored_stream:
+            while True:
+                chunk = stored_stream.read(8 * 1024 * 1024)
+                if not chunk:
+                    break
+                stored_digest.update(chunk)
+        if stored_digest.hexdigest() != sha256:
+            raise ChatGPTArchiveImportError(
+                "The existing content-addressed source file failed its SHA-256 integrity check."
+            )
         return sha256, relative.as_posix(), size
 
     free_bytes = shutil.disk_usage(data_dir).free
