@@ -1543,6 +1543,13 @@ def persist_chatgpt_attachment_extraction(
         ).fetchone()
         if not source or source["provider"] != "chatgpt" or source["source_type"] != "archive":
             raise ValueError("Attachment extraction requires a ChatGPT archive source")
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage permission was revoked during attachment extraction")
 
         extraction = connection.execute(
             """SELECT id FROM attachment_extractions
