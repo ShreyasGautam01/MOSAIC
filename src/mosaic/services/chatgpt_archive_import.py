@@ -29,6 +29,9 @@ from mosaic.repositories import (
 )
 
 
+CHATGPT_ARCHIVE_PARSER_VERSION = "0.3.0"
+
+
 class ChatGPTArchiveImportError(RuntimeError):
     """A ChatGPT archive could not be safely imported or resumed."""
 
@@ -193,6 +196,7 @@ def execute_chatgpt_archive_import(
         sha256=sha256,
         byte_size=byte_size,
         entry_paths=entry_paths,
+        parser_version=CHATGPT_ARCHIVE_PARSER_VERSION,
     )
     if already_complete:
         state = get_chatgpt_archive_import_job(
