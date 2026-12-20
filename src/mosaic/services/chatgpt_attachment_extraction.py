@@ -433,13 +433,17 @@ def extract_chatgpt_attachment_text(
     if max_pdf_pages > 1_000:
         raise ChatGPTAttachmentExtractionError("PDF extraction is capped at 1,000 pages per asset.")
 
+    extractor_version = (
+        f"{EXTRACTOR_VERSION}-a{max_asset_bytes}-t{max_total_bytes}"
+        f"-c{max_text_chars}-p{max_pdf_pages}"
+    )
     try:
         inputs = get_chatgpt_attachment_extraction_inputs(
             database,
             workspace_id=workspace_id,
             source_artifact_id=source_artifact_id,
             extractor_name=EXTRACTOR_NAME,
-            extractor_version=EXTRACTOR_VERSION,
+            extractor_version=extractor_version,
         )
     except (LookupError, ValueError, PermissionError) as exc:
         raise ChatGPTAttachmentExtractionError(str(exc)) from exc
@@ -582,14 +586,22 @@ def extract_chatgpt_attachment_text(
                     sha256=str(asset["sha256"]),
                     effective_extension=effective_extension,
                     extractor_name=EXTRACTOR_NAME,
-                    extractor_version=EXTRACTOR_VERSION,
+                    extractor_version=extractor_version,
                     extraction_status=result.status,
                     extracted_text=result.text,
                     text_sha256=text_sha256,
                     character_count=len(result.text),
                     is_truncated=result.is_truncated,
                     error_code=result.error_code,
-                    metadata=result.metadata or {},
+                    metadata={
+                        **(result.metadata or {}),
+                        "policy": {
+                            "max_asset_bytes": max_asset_bytes,
+                            "max_total_bytes": max_total_bytes,
+                            "max_text_chars": max_text_chars,
+                            "max_pdf_pages": max_pdf_pages,
+                        },
+                    },
                 )
                 newly_processed += 1
                 if persisted["reused"]:
@@ -613,7 +625,7 @@ def extract_chatgpt_attachment_text(
             workspace_id=workspace_id,
             source_artifact_id=source_artifact_id,
             extractor_name=EXTRACTOR_NAME,
-            extractor_version=EXTRACTOR_VERSION,
+            extractor_version=extractor_version,
         )
     except (LookupError, ValueError) as exc:
         raise ChatGPTAttachmentExtractionError(str(exc)) from exc
