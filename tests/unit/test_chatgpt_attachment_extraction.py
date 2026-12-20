@@ -83,9 +83,9 @@ def _make_archive(
     text_payload = b"Plain text attachment\nSecond line."
     docx_payload = _make_docx()
     if malicious_docx:
-        xml = b"""<!DOCTYPE w:document [<!ENTITY x "expanded">]>
+        xml = """<!DOCTYPE w:document [<!ENTITY x "expanded">]>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
-<w:body><w:p><w:r><w:t>&x;</w:t></w:r></w:p></w:body></w:document>"""
+<w:body><w:p><w:r><w:t>&x;</w:t></w:r></w:p></w:body></w:document>""".encode("utf-16")
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as document:
             document.writestr("[Content_Types].xml", b"<Types/>")
