@@ -71,6 +71,12 @@ def test_import_search_report_and_duplicate(client, chatgpt_zip) -> None:
     assert duplicate.json()["conversation_count"] == 0
 
 
+def test_attachment_detail_endpoint_returns_not_found_for_unknown_asset(client) -> None:
+    response = client.get("/api/v1/attachments/not-a-real-asset")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Attachment not found"
+
+
 def test_attachment_search_endpoint_is_workspace_scoped_and_validates_limits(client) -> None:
     empty = client.get("/api/v1/search/attachments", params={"q": "quantum"})
     assert empty.status_code == 200

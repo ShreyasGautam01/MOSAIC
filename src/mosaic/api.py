@@ -21,6 +21,7 @@ from mosaic.repositories import (
     create_analysis_handoff,
     get_analysis_handoff,
     ensure_default_workspace,
+    get_attachment_detail,
     get_conversation,
     get_policy_flags,
     list_conversations,
@@ -282,6 +283,13 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         if not 1 <= limit <= 100:
             raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
         return search_attachments(database, workspace_id(), q, limit)
+
+    @app.get("/api/v1/attachments/{asset_id}")
+    def attachment_detail(asset_id: str) -> dict[str, Any]:
+        result = get_attachment_detail(database, workspace_id(), asset_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Attachment not found")
+        return result
 
     @app.get("/api/v1/search/knowledge")
     def search_knowledge_route(q: str, limit: int = 30) -> list[dict[str, Any]]:

@@ -17,6 +17,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Bounded attachment text extraction for TXT/Markdown/CSV/JSON/TOML/XML/YAML/LOG, PDF text layers and DOCX main-document text; stores content-addressed extraction results separately from source ZIP bytes, enforces local-storage permission and resource limits, and does not index or derive knowledge.
 - Optional attachment-text FTS5 indexing and workspace-scoped search endpoint, controlled by the existing provider-wide allow_index permission; revocation removes the attachment index and re-enabling rebuilds it.
 - React UI provides separate message/attachment search modes and an explicit ChatGPT allow_index control in Settings, disclosing that indexing applies provider-wide.
+- Attachment search results open a workspace-scoped provenance view showing physical asset identity, extracted text, library metadata and recovered message references; deleted-source records are excluded.
 - Manual TXT/Markdown transcript import.
 - ZIP safety validation with no filesystem extraction.
 - Content-addressed original source storage and exact-file duplicate detection.

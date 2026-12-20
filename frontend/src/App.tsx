@@ -40,6 +40,8 @@ export default function App() {
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [attachmentSearchResults, setAttachmentSearchResults] = useState<any[]>([]);
+  const [attachmentDetail, setAttachmentDetail] = useState<any | null>(null);
+  const [attachmentDetailBusy, setAttachmentDetailBusy] = useState(false);
   const [searchMode, setSearchMode] = useState<'messages' | 'attachments'>('messages');
   const [searchSubmitted, setSearchSubmitted] = useState(false);
   const [file, setFile] = useState<File | null>(null);
@@ -94,6 +96,13 @@ export default function App() {
     setSelected(id); setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText(''); setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false); setError('');
     try { setDetail(await request(`/conversations/${id}`)); }
     catch (e) { setError((e as Error).message); }
+  };
+
+  const openAttachment = async (assetId: string) => {
+    setAttachmentDetail(null); setAttachmentDetailBusy(true); setError('');
+    try { setAttachmentDetail(await request<any>(`/attachments/${assetId}`)); }
+    catch (e) { setError((e as Error).message); }
+    finally { setAttachmentDetailBusy(false); }
   };
 
   const upload = async () => {
@@ -263,7 +272,7 @@ export default function App() {
           </div>
           {searchMode === 'attachments' && !providerPolicies.find((item) => item.provider === 'chatgpt')?.allow_index && <div className="search-permission-note"><ShieldCheck size={16}/><span>Attachment search is disabled until ChatGPT full-text indexing is enabled. This setting also indexes ChatGPT messages and knowledge text.</span><button className="text-button" onClick={() => setTab('settings')}>Open Settings</button></div>}
           {searchSubmitted && searchMode === 'messages' && <div className="search-results"><div className="subheading">Message results · {searchResults.length}</div>{searchResults.length ? searchResults.map((result) => <button className="search-result" key={result.message_id} onClick={() => openConversation(result.conversation_id)}><span className="result-role">{result.role}</span><span><b>{result.title}</b><small>{result.excerpt}</small></span></button>) : <p className="search-empty">No matching messages.</p>}</div>}
-          {searchSubmitted && searchMode === 'attachments' && <div className="search-results"><div className="subheading">Attachment results · {attachmentSearchResults.length}</div>{attachmentSearchResults.length ? attachmentSearchResults.map((result) => <article className="attachment-search-result" key={result.asset_id}><div className="attachment-search-icon"><FileText size={17}/></div><div className="attachment-search-main"><b>{result.file_name || result.archive_path}</b><small>{result.file_extension} · {(result.byte_size / 1024).toFixed(1)} KB · {result.source_filename || 'ChatGPT archive'}</small><p>{result.excerpt}</p></div></article>) : <p className="search-empty">No matching extracted attachments. Check that the archive has been catalogued, text extraction has completed, and ChatGPT indexing is enabled.</p>}</div>}
+          {searchSubmitted && searchMode === 'attachments' && <div className="search-results"><div className="subheading">Attachment results · {attachmentSearchResults.length}</div>{attachmentSearchResults.length ? attachmentSearchResults.map((result) => <button className="attachment-search-result" key={result.asset_id} onClick={() => openAttachment(result.asset_id)}><div className="attachment-search-icon"><FileText size={17}/></div><div className="attachment-search-main"><b>{result.file_name || result.archive_path}</b><small>{result.file_extension} · {(result.byte_size / 1024).toFixed(1)} KB · {result.source_filename || 'ChatGPT archive'}</small><p>{result.excerpt}</p><span className="attachment-open-hint">Open attachment details <ChevronRight size={12}/></span></div></button>) : <p className="search-empty">No matching extracted attachments. Check that the archive has been catalogued, text extraction has completed, and ChatGPT indexing is enabled.</p>}</div>}
           <div className="library-layout"><div><ConversationList conversations={conversations} onSelect={openConversation} selected={selected}/></div>{detail ? <section className="panel detail-panel"><div className="detail-heading"><div><div className="eyebrow">{detail.provider}</div><h2>{detail.title}</h2><p>{detail.messages.length} messages · source preserved</p></div><button className="icon-button" onClick={() => {setDetail(null);setSelected(null);setAnalysisPacket('');setAnalysisHandoffId('');setAnalysisJsonText('');setAnalysisManualConfirmed(false);setAnalysisStorageConfirmed(false);}}>×</button></div><div className="message-list">{detail.messages.map((message: any) => <div className={`message message-${message.role}`} key={message.id}><div className="message-meta"><span>{message.role}</span><code>#{message.sequence_no}</code></div><p>{message.content_text || `[${message.modality} content not decoded]`}</p><code className="message-id">{message.id}</code></div>)}</div><div className="handoff-tools">{health?.local_model_configured && <button className="secondary" disabled={busy} onClick={analyseLocal}><BrainCircuit size={15}/> Analyse with local model</button>}<label>Analysis destination<select value={destination} onChange={(e) => {setDestination(e.target.value); setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText(''); setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false);}}><option value="manual">Manual analysis</option><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option></select></label><button className="secondary" disabled={busy} onClick={prepareAnalysis}><Sparkles size={15}/> Prepare analysis prompt</button>{analysisPacket && <div className="packet-box"><div className="packet-head"><b>Source-grounded analysis prompt</b><button className="text-button" onClick={copyPacket}><Copy size={14}/> Copy</button></div><textarea readOnly value={analysisPacket}/><small>Handoff expires after 24 hours and can be used once. Review the prompt before transferring it. Cross-provider use requires source and destination policy review.</small><div className="packet-head response-heading"><b>Paste the model's JSON response</b></div><textarea className="response-input" value={analysisJsonText} onChange={(e) => setAnalysisJsonText(e.target.value)} placeholder={`{
   "summary": "...",
   "items": []
@@ -301,6 +310,44 @@ export default function App() {
             <aside className="panel info-panel"><h3>Recorded provider reviews</h3>{providerPolicies.length ? providerPolicies.map((item) => <div className="policy-record" key={item.provider}><div className="knowledge-top"><b>{item.provider}</b><span className={`candidate-tag ${item.policy_status === 'allowed_with_conditions' ? 'candidate-approved' : ''}`}>{item.policy_status.replaceAll('_', ' ')}</span></div><small>{item.policy_version || 'No version recorded'} · {item.reviewed_at ? new Date(item.reviewed_at).toLocaleString() : 'Not reviewed'}</small>{item.policy_url && <a href={item.policy_url} target="_blank" rel="noreferrer">Open recorded policy reference</a>}<p>{item.notes}</p></div>) : <div className="empty-state"><ShieldCheck size={25}/><p>No provider reviews recorded. Cross-provider handoffs remain blocked for external providers.</p></div>}</aside>
           </div>
         </>}
+          {attachmentDetailBusy && !attachmentDetail && <div className="attachment-modal-backdrop"><section className="panel attachment-loading-panel"><div className="attachment-detail-heading"><div><div className="eyebrow">ATTACHMENT PROVENANCE</div><h2>Loading attachment details…</h2></div></div><div className="loading-inline">Reading source metadata, extraction and recovered references.</div></section></div>}
+          {attachmentDetail && <div className="attachment-modal-backdrop" onClick={() => setAttachmentDetail(null)}>
+            <section className="panel attachment-detail-panel" role="dialog" aria-modal="true" aria-label="Attachment details" onClick={(event) => event.stopPropagation()}>
+              <div className="attachment-detail-heading">
+                <div><div className="eyebrow">ATTACHMENT PROVENANCE</div><h2>{attachmentDetail.asset.original_name || attachmentDetail.asset.archive_path}</h2><p>{attachmentDetail.asset.extension} · {(attachmentDetail.asset.byte_size / 1024).toFixed(1)} KB · {attachmentDetail.is_indexed ? 'Indexed for search' : 'Not indexed'}</p></div>
+                <button className="icon-button" aria-label="Close attachment details" onClick={() => setAttachmentDetail(null)}>×</button>
+              </div>
+              <div className="attachment-detail-section">
+                <h3>Original source</h3>
+                <dl className="attachment-detail-grid">
+                  <div><dt>Archive</dt><dd>{attachmentDetail.asset.source_filename}</dd></div>
+                  <div><dt>Archive entry</dt><dd>{attachmentDetail.asset.archive_path}</dd></div>
+                  <div><dt>SHA-256</dt><dd><code>{attachmentDetail.asset.sha256}</code></dd></div>
+                  <div><dt>Catalog version</dt><dd>{attachmentDetail.asset.catalog_version}</dd></div>
+                </dl>
+              </div>
+              <div className="attachment-detail-section">
+                <h3>Text extraction</h3>
+                {attachmentDetail.extraction ? <><div className="attachment-detail-status"><span className="candidate-tag">{attachmentDetail.extraction.extraction_status}</span><small>{attachmentDetail.extraction.character_count.toLocaleString()} characters · {attachmentDetail.extraction.extractor_version}{attachmentDetail.extraction.is_truncated ? ' · truncated' : ''}</small></div>{attachmentDetail.extraction.extracted_text ? <pre className="attachment-extracted-text">{attachmentDetail.extraction.extracted_text}</pre> : <p className="search-empty">{attachmentDetail.extraction.error_code || 'No text was produced for this file.'}</p>}</> : <p className="search-empty">No extraction result has been stored for this attachment.</p>}
+              </div>
+              <div className="attachment-detail-section">
+                <h3>Recovered references · {attachmentDetail.references.length}</h3>
+                {attachmentDetail.references.length ? attachmentDetail.references.map((reference: any) => <div className="attachment-reference-row" key={reference.id}>
+                  <div className="attachment-reference-heading"><b>{reference.reference_type.replace('_', ' ')}</b><span className="candidate-tag">{reference.asset_resolution_status}</span><span className="candidate-tag">{reference.message_resolution_status}</span></div>
+                  <small>Source reference: {reference.raw_reference || '—'}{reference.provider_message_id ? ` · message ID ${reference.provider_message_id}` : ''}</small>
+                  {reference.conversation_title && <div className="attachment-reference-context"><b>{reference.conversation_title}</b>{reference.message_role && <span>{reference.message_role} · message #{reference.message_sequence_no}</span>}{reference.message_excerpt && <p>{reference.message_excerpt}</p>}{reference.conversation_id && <button className="text-button" onClick={() => {setAttachmentDetail(null);setTab('conversations');void openConversation(reference.conversation_id);}}>Open source conversation <ChevronRight size={13}/></button>}</div>}
+                </div>) : <p className="search-empty">No message or library-origin references were recovered for this asset.</p>}
+              </div>
+              <div className="attachment-detail-section">
+                <h3>Library metadata · {attachmentDetail.library_records.length}</h3>
+                {attachmentDetail.library_records.length ? attachmentDetail.library_records.map((record: any) => <div className="attachment-reference-row" key={record.id}>
+                  <b>{record.file_name || record.provider_file_id || 'Library record'}</b><small>{record.library_artifact_type || 'Unspecified type'} · {record.content_backing_kind || 'Unknown backing'} · {record.is_visible === null ? 'Visibility unknown' : record.is_visible ? 'Visible' : 'Hidden'} · {record.asset_match_status}</small>
+                  <small>Origin thread: {record.origination_thread_id || '—'} · origin message: {record.origination_message_id || '—'}</small>
+                </div>) : <p className="search-empty">No matching library metadata record.</p>}
+              </div>
+              {attachmentDetailBusy && <div className="loading-inline">Loading attachment…</div>}
+            </section>
+          </div>}
       </div>
     </main>
   </div>;
