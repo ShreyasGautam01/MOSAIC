@@ -1611,6 +1611,13 @@ def finalize_chatgpt_attachment_extraction(
         ).fetchone()
         if not source:
             raise LookupError("ChatGPT source artifact was not found in this workspace")
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage permission was revoked before extraction finalization")
         rows = connection.execute(
             """SELECT ex.extraction_status,COUNT(*) AS asset_count,
                       COUNT(DISTINCT ex.id) AS distinct_extractions
