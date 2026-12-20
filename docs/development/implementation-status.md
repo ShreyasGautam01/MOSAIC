@@ -11,6 +11,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Resumable local ChatGPT archive import CLI that retains a managed content-addressed source ZIP and commits one numbered conversation JSON file per SQLite transaction.
 - Import-job checkpoint and conversation/message writes are committed atomically, allowing the same command to resume after interruption without reinserting completed batches.
 - Mapping-node-based parent resolution preserves branch links even when provider message IDs repeat.
+- Empty ChatGPT conversation shells retain their source metadata; completed partial imports can be repaired after a parser-version upgrade without duplicating previously stored conversations.
 - Manual TXT/Markdown transcript import.
 - ZIP safety validation with no filesystem extraction.
 - Content-addressed original source storage and exact-file duplicate detection.

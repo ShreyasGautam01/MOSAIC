@@ -32,7 +32,14 @@ ready to permit later source-grounded extraction. Strategy analysis additionally
 
 Run the exact same command again. MOSAIC identifies the source by SHA-256 and resumes
 from the next conversation JSON batch whose database transaction has not committed.
-A completed archive is detected as a duplicate and is not imported again.
+A completed, clean archive is detected as a duplicate and is not imported again.
+
+A completed **partial** import is different: after a parser upgrade, rerunning the same
+command starts one repair pass from the beginning of the archive. Existing conversation
+records are skipped idempotently, while records that the newer parser can now understand
+are inserted. The source is marked complete only when the repair pass finishes without
+parser warnings. Repeating the command with the same parser version does not repeatedly
+reprocess an unresolved partial archive.
 
 Each batch persists its conversation/message rows and advances the processing-job cursor
 inside one SQLite transaction. A crash therefore cannot commit a batch without also
@@ -44,6 +51,9 @@ committing its resume checkpoint.
 - Preserves repeated provider message IDs as distinct message records.
 - Resolves message parent relationships using exported mapping node IDs when available.
 - Retains the original ZIP as one source artifact.
+- Preserves conversation shells that have metadata but no parseable message nodes.
+- Can repair completed partial imports after a parser-version upgrade without duplicating
+  previously stored conversations.
 - Reports progress after each committed conversation JSON file.
 - Uses the existing processing_jobs table for durable progress and retry state.
 
