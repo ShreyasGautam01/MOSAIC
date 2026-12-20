@@ -248,11 +248,18 @@ def _library_origin_resolution(
     metadata: dict[str, Any],
     *,
     conversations_by_provider: dict[str, list[dict[str, Any]]],
-    messages_by_conversation: dict[str, dict[str, dict[str, list[dict[str, Any]]]]],
+    raw_message_ids_by_conversation: dict[str, dict[str, list[dict[str, Any]]]],
     messages_by_provider: dict[str, list[dict[str, Any]]],
 ) -> tuple[str | None, str | None, str | None, str]:
-    thread_id = str(metadata["origination_thread_id"]) if metadata.get("origination_thread_id") else None
-    message_id = str(metadata["origination_message_id"]) if metadata.get("origination_message_id") else None
+    """Resolve export-origin IDs using the unmodified provider IDs from source JSON."""
+    thread_id = (
+        str(metadata["origination_thread_id"])
+        if metadata.get("origination_thread_id") else None
+    )
+    message_id = (
+        str(metadata["origination_message_id"])
+        if metadata.get("origination_message_id") else None
+    )
 
     conversation_id: str | None = None
     provider_conversation_id = thread_id
@@ -263,25 +270,50 @@ def _library_origin_resolution(
         if conversation_status != "resolved":
             return None, None, provider_conversation_id, conversation_status
     elif message_id:
-        candidates = messages_by_provider.get(message_id, [])
+        # A message ID without a thread ID is usable only if it identifies exactly
+        # one raw source message across the entire archive.
+        candidates = [
+            candidate
+            for by_message_id in raw_message_ids_by_conversation.values()
+            for candidate in by_message_id.get(message_id, [])
+        ]
         if len(candidates) == 1:
-            conversation_id = str(candidates[0]["conversation_id"])
-            provider_conversation_id = str(candidates[0]["provider_conversation_id"])
+            candidate = candidates[0]
+            conversation_id = str(candidate["conversation_id"])
+            provider_conversation_id = str(candidate["provider_conversation_id"])
         elif len(candidates) > 1:
             return None, None, None, "message_ambiguous"
         else:
-            return None, None, None, "message_not_found"
+            fallback = messages_by_provider.get(message_id, [])
+            if len(fallback) == 1:
+                conversation_id = str(fallback[0]["conversation_id"])
+                provider_conversation_id = str(fallback[0]["provider_conversation_id"])
+            elif len(fallback) > 1:
+                return None, None, None, "message_ambiguous"
+            else:
+                return None, None, None, "message_not_found"
     else:
         return None, None, provider_conversation_id, "conversation_not_found"
 
     if message_id is None:
         return conversation_id, None, provider_conversation_id, "conversation_only"
 
-    indexes = messages_by_conversation.get(conversation_id, {"node": {}, "provider": {}})
-    candidates = indexes["provider"].get(message_id, [])
+    candidates = raw_message_ids_by_conversation.get(conversation_id, {}).get(message_id, [])
     if len(candidates) == 1:
         return conversation_id, str(candidates[0]["id"]), provider_conversation_id, "resolved"
     if len(candidates) > 1:
+        return conversation_id, None, provider_conversation_id, "message_ambiguous"
+
+    # Older or alternate flat parsers may have normalised an ID. Only use the
+    # imported index as a fallback when the raw-ID index contains no occurrence.
+    imported_candidates = messages_by_provider.get(message_id, [])
+    imported_candidates = [
+        item for item in imported_candidates
+        if str(item["conversation_id"]) == conversation_id
+    ]
+    if len(imported_candidates) == 1:
+        return conversation_id, str(imported_candidates[0]["id"]), provider_conversation_id, "resolved"
+    if len(imported_candidates) > 1:
         return conversation_id, None, provider_conversation_id, "message_ambiguous"
     return conversation_id, None, provider_conversation_id, "message_not_found"
 
@@ -340,11 +372,6 @@ def resolve_chatgpt_attachment_relationships(
     indexes = get_chatgpt_attachment_relationship_indexes(
         database, workspace_id=workspace_id, source_artifact_id=source_artifact_id
     )
-    if not indexes["assets"] and not indexes["metadata"]:
-        raise ChatGPTAttachmentRelationshipError(
-            "No attachment inventory records exist for this source; catalogue it before linking."
-        )
-
     assets_by_key: dict[str, list[dict[str, Any]]] = {}
     for asset in indexes["assets"]:
         assets_by_key.setdefault(str(asset["asset_key"]), []).append(asset)
@@ -386,6 +413,7 @@ def resolve_chatgpt_attachment_relationships(
         ].get("provider_conversation_id")
 
     references: list[dict[str, Any]] = []
+    raw_message_ids_by_conversation: dict[str, dict[str, list[dict[str, Any]]]] = {}
     active_limits = limits or PreflightLimits()
     try:
         with zipfile.ZipFile(archive_path) as archive:
@@ -415,30 +443,36 @@ def resolve_chatgpt_attachment_relationships(
                     )
 
                     mapping = raw_conversation.get("mapping")
-                    if isinstance(mapping, dict):
+                    is_mapping_format = isinstance(mapping, dict)
+                    if is_mapping_format:
                         raw_messages = [
-                            (str(node_id), node.get("message"))
+                            (str(node_id), node.get("message"), None)
                             for node_id, node in mapping.items()
                             if isinstance(node, dict) and isinstance(node.get("message"), dict)
                         ]
                     elif isinstance(raw_conversation.get("messages"), list):
                         raw_messages = [
-                            (None, message)
-                            for message in raw_conversation["messages"]
+                            (None, message, source_index)
+                            for source_index, message in enumerate(raw_conversation["messages"])
                             if isinstance(message, dict)
                         ]
                     else:
                         raw_messages = []
 
-                    for flat_index, (node_id_value, raw_message) in enumerate(raw_messages):
+                    flat_seen_provider_ids: set[str] = set()
+                    for node_id_value, raw_message, source_index in raw_messages:
                         node_id = str(node_id_value) if node_id_value is not None else None
-                        provider_message_id_value = raw_message.get("id")
-                        if provider_message_id_value:
-                            provider_message_id = str(provider_message_id_value)
-                        elif node_id is not None:
-                            provider_message_id = node_id
+                        original_provider_id = (
+                            str(raw_message["id"]) if raw_message.get("id") else None
+                        )
+                        if is_mapping_format:
+                            provider_message_id = original_provider_id or str(node_id)
                         else:
-                            provider_message_id = f"message-{flat_index}"
+                            flat_index = int(source_index)
+                            provider_message_id = original_provider_id or f"message-{flat_index}"
+                            if provider_message_id in flat_seen_provider_ids:
+                                provider_message_id = f"{provider_message_id}-{flat_index}"
+                            flat_seen_provider_ids.add(provider_message_id)
 
                         message_id, message_status = _message_resolution(
                             conversation_id=conversation_id,
@@ -446,6 +480,18 @@ def resolve_chatgpt_attachment_relationships(
                             provider_message_id=provider_message_id,
                             messages_by_conversation=messages_by_conversation,
                         )
+                        raw_origin_id = original_provider_id or (node_id if is_mapping_format else provider_message_id)
+                        if conversation_id is not None and message_id is not None and raw_origin_id:
+                            raw_message_ids_by_conversation.setdefault(
+                                conversation_id, {}
+                            ).setdefault(raw_origin_id, []).append({
+                                "id": message_id,
+                                "conversation_id": conversation_id,
+                                "provider_conversation_id": provider_conversation_id,
+                                "provider_message_id": provider_message_id,
+                                "raw_provider_message_id": raw_origin_id,
+                                "node_id": node_id,
+                            })
                         if conversation_status != "resolved":
                             message_status = conversation_status
 
@@ -509,7 +555,7 @@ def resolve_chatgpt_attachment_relationships(
             _library_origin_resolution(
                 metadata,
                 conversations_by_provider=conversations_by_provider,
-                messages_by_conversation=messages_by_conversation,
+                raw_message_ids_by_conversation=raw_message_ids_by_conversation,
                 messages_by_provider=messages_by_provider,
             )
         )
