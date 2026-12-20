@@ -17,7 +17,6 @@ from mosaic.db.database import Database
 from mosaic.importers.preflight import PreflightLimits, scan_chatgpt_archive
 from mosaic.repositories import (
     finalize_chatgpt_attachment_extraction,
-    get_chatgpt_archive_source,
     get_chatgpt_attachment_extraction_inputs,
     persist_chatgpt_attachment_extraction,
 )
