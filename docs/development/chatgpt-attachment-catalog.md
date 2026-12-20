@@ -42,9 +42,10 @@ to multiple physical entries, and unmatched when no physical entry can be identi
 Ambiguous and unmatched records are retained as metadata; they are not discarded or
 guessed into a relationship.
 
-This matching is only between export library metadata and physical archive entries.
-It does not yet link attachments to imported messages or conversations. The
-origination IDs are retained as evidence for the next relationship-recovery slice.
+This matching is between export library metadata and physical archive entries.
+The next step, relationship recovery, separately compares message pointers and library
+origination IDs to imported conversations/messages while keeping unresolved cases explicit.
+See [ChatGPT attachment relationship recovery](chatgpt-attachment-relationships.md).
 
 ## Re-running
 
