@@ -25,12 +25,17 @@ dev = [
   "mypy>=1.13,<2.0",
 ]
 
+attachments = [
+  "pypdf>=5.0,<7.0",
+]
+
 [project.scripts]
 mosaic = "mosaic.cli:main"
 mosaic-preflight = "mosaic.preflight_cli:main"
 mosaic-import-chatgpt = "mosaic.chatgpt_import_cli:main"
 mosaic-catalog-chatgpt-attachments = "mosaic.chatgpt_attachment_catalog_cli:main"
 mosaic-link-chatgpt-attachments = "mosaic.chatgpt_attachment_relationship_cli:main"
+mosaic-extract-chatgpt-attachments = "mosaic.chatgpt_attachment_extraction_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mosaic"]
