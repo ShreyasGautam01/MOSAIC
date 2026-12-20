@@ -27,6 +27,7 @@ dev = [
 
 attachments = [
   "pypdf>=5.0,<7.0",
+  "fonttools>=4.55,<5.0",
 ]
 
 [project.scripts]
