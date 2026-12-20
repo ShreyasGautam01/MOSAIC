@@ -27,6 +27,7 @@ dev = [
 
 [project.scripts]
 mosaic = "mosaic.cli:main"
+mosaic-preflight = "mosaic.preflight_cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mosaic"]
