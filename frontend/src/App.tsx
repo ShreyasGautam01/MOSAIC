@@ -99,7 +99,7 @@ export default function App() {
   };
 
   const openAttachment = async (assetId: string) => {
-    setAttachmentDetailBusy(true); setError('');
+    setAttachmentDetail(null); setAttachmentDetailBusy(true); setError('');
     try { setAttachmentDetail(await request<any>(`/attachments/${assetId}`)); }
     catch (e) { setError((e as Error).message); }
     finally { setAttachmentDetailBusy(false); }
@@ -310,6 +310,7 @@ export default function App() {
             <aside className="panel info-panel"><h3>Recorded provider reviews</h3>{providerPolicies.length ? providerPolicies.map((item) => <div className="policy-record" key={item.provider}><div className="knowledge-top"><b>{item.provider}</b><span className={`candidate-tag ${item.policy_status === 'allowed_with_conditions' ? 'candidate-approved' : ''}`}>{item.policy_status.replaceAll('_', ' ')}</span></div><small>{item.policy_version || 'No version recorded'} · {item.reviewed_at ? new Date(item.reviewed_at).toLocaleString() : 'Not reviewed'}</small>{item.policy_url && <a href={item.policy_url} target="_blank" rel="noreferrer">Open recorded policy reference</a>}<p>{item.notes}</p></div>) : <div className="empty-state"><ShieldCheck size={25}/><p>No provider reviews recorded. Cross-provider handoffs remain blocked for external providers.</p></div>}</aside>
           </div>
         </>}
+          {attachmentDetailBusy && !attachmentDetail && <div className="attachment-modal-backdrop"><section className="panel attachment-loading-panel"><div className="attachment-detail-heading"><div><div className="eyebrow">ATTACHMENT PROVENANCE</div><h2>Loading attachment details…</h2></div></div><div className="loading-inline">Reading source metadata, extraction and recovered references.</div></section></div>}
           {attachmentDetail && <div className="attachment-modal-backdrop" onClick={() => setAttachmentDetail(null)}>
             <section className="panel attachment-detail-panel" role="dialog" aria-modal="true" aria-label="Attachment details" onClick={(event) => event.stopPropagation()}>
               <div className="attachment-detail-heading">
