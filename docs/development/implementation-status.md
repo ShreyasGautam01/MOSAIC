@@ -16,6 +16,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - ChatGPT attachment relationship resolver records raw message attachment pointers and library-origin IDs as auditable references, resolving only unique conversation/message/asset matches and preserving ambiguous or missing outcomes.
 - Bounded attachment text extraction for TXT/Markdown/CSV/JSON/TOML/XML/YAML/LOG, PDF text layers and DOCX main-document text; stores content-addressed extraction results separately from source ZIP bytes, enforces local-storage permission and resource limits, and does not index or derive knowledge.
 - Optional attachment-text FTS5 indexing and workspace-scoped search endpoint, controlled by the existing provider-wide allow_index permission; revocation removes the attachment index and re-enabling rebuilds it.
+- React UI provides separate message/attachment search modes and an explicit ChatGPT allow_index control in Settings, disclosing that indexing applies provider-wide.
 - Manual TXT/Markdown transcript import.
 - ZIP safety validation with no filesystem extraction.
 - Content-addressed original source storage and exact-file duplicate detection.
@@ -31,7 +32,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Candidate/rejected/withdrawn knowledge is blocked from context packets; only user-confirmed or validated states are exportable.
 - Objective/context packet APIs and server-issued, 24-hour single-use analysis handoffs bound to workspace, source conversation, source provider, destination provider, content hash, and redaction report. Provider attribution is derived from the handoff record, not a client field. Permissions and policy status are rechecked transactionally when returned analysis is persisted.
 - Objective response provider attribution is derived from the prepared context packet, not a client field; destination and source-transfer policies are rechecked before response persistence, and each session accepts one response.
-- Initial React UI for Overview, Import, Conversations and Knowledge review.
+- React UI for Overview, Import, Conversations, Knowledge review, message/attachment search, and ChatGPT full-text indexing permissions.
 
 ## Not implemented yet
 
@@ -48,6 +49,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Encrypted backup/export, Windows installer, and end-user recovery workflow.
 
 ## Validation performed
+- GitHub Actions run [50674861943](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50674861943): attachment full-text search backend passed **72 tests** on Python 3.11, 3.12 and 3.13; Ruff, compilation, frontend typecheck and build passed.
 
 - Local backend pytest suite: **34 passed**.
 - Local Python bytecode compilation: passed.
