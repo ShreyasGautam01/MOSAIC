@@ -71,6 +71,22 @@ def test_import_search_report_and_duplicate(client, chatgpt_zip) -> None:
     assert duplicate.json()["conversation_count"] == 0
 
 
+def test_attachment_search_endpoint_is_workspace_scoped_and_validates_limits(client) -> None:
+    empty = client.get("/api/v1/search/attachments", params={"q": "quantum"})
+    assert empty.status_code == 200
+    assert empty.json() == []
+
+    invalid_limit = client.get(
+        "/api/v1/search/attachments", params={"q": "quantum", "limit": 0}
+    )
+    assert invalid_limit.status_code == 400
+
+    long_query = client.get(
+        "/api/v1/search/attachments", params={"q": "x" * 301}
+    )
+    assert long_query.status_code == 400
+
+
 def test_import_requires_explicit_local_storage_confirmation(client, chatgpt_zip) -> None:
     response = client.post(
         "/api/v1/imports",
