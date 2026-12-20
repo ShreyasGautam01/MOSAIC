@@ -14,6 +14,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Empty ChatGPT conversation shells retain their source metadata; completed partial imports can be repaired after a parser-version upgrade without duplicating previously stored conversations.
 - ChatGPT attachment inventory CLI catalogues physical .dat entries and export-provided library metadata, computes bounded streaming SHA-256 hashes, and records exact or ambiguous asset matches without extracting payloads.
 - ChatGPT attachment relationship resolver records raw message attachment pointers and library-origin IDs as auditable references, resolving only unique conversation/message/asset matches and preserving ambiguous or missing outcomes.
+- Bounded attachment text extraction for TXT/Markdown/CSV/JSON/TOML/XML/YAML/LOG, PDF text layers and DOCX main-document text; stores content-addressed extraction results separately from source ZIP bytes, enforces local-storage permission and resource limits, and does not index or derive knowledge.
 - Manual TXT/Markdown transcript import.
 - ZIP safety validation with no filesystem extraction.
 - Content-addressed original source storage and exact-file duplicate detection.
@@ -36,7 +37,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Claude and Gemini export adapters. These require real, redacted, versioned fixtures before claims of support.
 - Browser-based large-file upload, API job polling, background worker lifecycle, and import-progress UI; the current resumable import path is a local CLI.
 - Standalone attachment blob storage and physical payload extraction; current attachment bytes remain inside the retained source ZIP.
-- Safe document text extraction (PDF, DOCX, TXT, Markdown, CSV, and related formats) with parser-specific resource limits and provenance.
+- Attachment search indexing and semantic processing of extracted text; extraction stores local text only and does not create FTS entries, embeddings, or knowledge candidates.
 - Dependency-aware source deletion and full data-retention UI.
 - Semantic embeddings, vector retrieval, knowledge graph relationship suggestions, and cross-conversation consolidation.
 - Rich episode-level analysis, disagreement resolution, strategy comparison, and model performance ledger.

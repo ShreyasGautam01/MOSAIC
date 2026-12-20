@@ -59,6 +59,8 @@ SQLite transaction. An interrupted run leaves no partially committed catalog.
 - Only ChatGPT ZIP archives with the existing export structure are supported.
 - Physical attachment discovery currently inventories .dat entries.
 - Payload bytes remain archive-backed; there is no standalone blob store yet.
-- Message/conversation relationship recovery is a separate milestone.
-- Text extraction for PDF, DOCX, TXT, Markdown, CSV and other formats is a separate
-  milestone with explicit parser and resource limits.
+- Message/conversation relationships are stored by the separate
+  [relationship recovery](chatgpt-attachment-relationships.md) resolver.
+- Bounded local text extraction is available for supported document formats through
+  [ChatGPT attachment text extraction](chatgpt-attachment-extraction.md). Search indexing,
+  OCR and audio/video transcription remain separate work.

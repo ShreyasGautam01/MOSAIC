@@ -1419,3 +1419,269 @@ def persist_chatgpt_attachment_references(
             ),
         )
         return result
+
+
+def get_chatgpt_attachment_extraction_inputs(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    extractor_name: str,
+    extractor_version: str,
+) -> dict[str, Any]:
+    """Load catalog assets, possible file types, prior links and reusable extractions."""
+    with closing(database.connect()) as connection:
+        source_row = connection.execute(
+            """SELECT id,provider,source_type,storage_relpath,sha256,parse_status,metadata_json
+               FROM source_artifacts WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source_row:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        source = dict(source_row)
+        source["metadata"] = json.loads(source.pop("metadata_json"))
+        if source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment extraction requires a ChatGPT archive source")
+        if source["parse_status"] not in {"complete", "partial"}:
+            raise ValueError("The source conversation import must complete before extraction")
+        if not source["metadata"].get("attachment_catalog"):
+            raise ValueError("The attachment catalog is missing; catalogue attachments first")
+
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage is not currently permitted for this ChatGPT source")
+
+        assets = connection.execute(
+            """SELECT id,archive_path,asset_key,original_name,extension,byte_size,sha256,zip_crc32
+               FROM attachment_assets
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY archive_path""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        metadata_rows = connection.execute(
+            """SELECT asset_id,file_extension FROM attachment_metadata
+               WHERE workspace_id=? AND source_artifact_id=? AND asset_id IS NOT NULL""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+
+        asset_ids = [str(row["id"]) for row in assets]
+        if asset_ids:
+            placeholders = ",".join("?" for _ in asset_ids)
+            existing_rows = connection.execute(
+                f"""SELECT link.asset_id,link.extraction_id,ex.extraction_status,
+                           ex.effective_extension,ex.character_count,ex.is_truncated
+                    FROM attachment_asset_extractions link
+                    JOIN attachment_extractions ex ON ex.id=link.extraction_id
+                    WHERE link.source_artifact_id=? AND link.extractor_version=?
+                      AND link.asset_id IN ({placeholders})""",
+                (source_artifact_id, extractor_version, *asset_ids),
+            ).fetchall()
+            hashes = list({str(row["sha256"]) for row in assets})
+            hash_placeholders = ",".join("?" for _ in hashes)
+            cache_rows = connection.execute(
+                f"""SELECT id,sha256,effective_extension,extraction_status,
+                           character_count,is_truncated
+                    FROM attachment_extractions
+                    WHERE workspace_id=? AND extractor_name=? AND extractor_version=?
+                      AND sha256 IN ({hash_placeholders})""",
+                (workspace_id, extractor_name, extractor_version, *hashes),
+            ).fetchall() if hashes else []
+        else:
+            existing_rows = []
+            cache_rows = []
+
+        return {
+            "source": source,
+            "assets": [dict(row) for row in assets],
+            "metadata_extensions": [
+                {"asset_id": str(row["asset_id"]), "file_extension": row["file_extension"]}
+                for row in metadata_rows
+            ],
+            "existing_links": [dict(row) for row in existing_rows],
+            "cached_extractions": [dict(row) for row in cache_rows],
+        }
+
+
+def persist_chatgpt_attachment_extraction(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    asset_id: str,
+    sha256: str,
+    effective_extension: str,
+    extractor_name: str,
+    extractor_version: str,
+    extraction_status: str,
+    extracted_text: str,
+    text_sha256: str | None,
+    character_count: int,
+    is_truncated: bool,
+    error_code: str | None,
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Save or reuse one content extraction, then link it to the physical source asset."""
+    now = utc_now()
+    with database.transaction() as connection:
+        asset = connection.execute(
+            """SELECT id,sha256 FROM attachment_assets
+               WHERE id=? AND workspace_id=? AND source_artifact_id=?""",
+            (asset_id, workspace_id, source_artifact_id),
+        ).fetchone()
+        if not asset:
+            raise LookupError("Attachment asset was not found in the selected source")
+        if str(asset["sha256"]) != sha256:
+            raise ValueError("Attachment SHA-256 does not match its catalog record")
+        source = connection.execute(
+            """SELECT provider,source_type FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source or source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment extraction requires a ChatGPT archive source")
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage permission was revoked during attachment extraction")
+
+        extraction = connection.execute(
+            """SELECT id FROM attachment_extractions
+               WHERE workspace_id=? AND sha256=? AND effective_extension=?
+                 AND extractor_name=? AND extractor_version=?""",
+            (workspace_id, sha256, effective_extension, extractor_name, extractor_version),
+        ).fetchone()
+        reused = extraction is not None
+        if reused:
+            extraction_id = str(extraction["id"])
+        else:
+            extraction_id = new_id()
+            connection.execute(
+                """INSERT INTO attachment_extractions(
+                    id,workspace_id,sha256,effective_extension,extractor_name,extractor_version,
+                    extraction_status,extracted_text,text_sha256,character_count,is_truncated,
+                    error_code,metadata_json,extracted_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    extraction_id, workspace_id, sha256, effective_extension, extractor_name,
+                    extractor_version, extraction_status, extracted_text, text_sha256,
+                    character_count, int(is_truncated), error_code,
+                    json_compact(metadata), now,
+                ),
+            )
+
+        connection.execute(
+            """INSERT INTO attachment_asset_extractions(
+                id,workspace_id,source_artifact_id,asset_id,extraction_id,
+                extractor_version,effective_extension,linked_at
+            ) VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(source_artifact_id,asset_id,extractor_version) DO UPDATE SET
+                extraction_id=excluded.extraction_id,
+                effective_extension=excluded.effective_extension,
+                linked_at=excluded.linked_at""",
+            (
+                new_id(), workspace_id, source_artifact_id, asset_id, extraction_id,
+                extractor_version, effective_extension, now,
+            ),
+        )
+        return {"extraction_id": extraction_id, "reused": reused}
+
+
+def finalize_chatgpt_attachment_extraction(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    extractor_name: str,
+    extractor_version: str,
+) -> dict[str, int]:
+    """Record the current extraction-version summary after all assets have a result."""
+    now = utc_now()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=? AND provider='chatgpt' AND source_type='archive'""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage permission was revoked before extraction finalization")
+        rows = connection.execute(
+            """SELECT ex.extraction_status,COUNT(*) AS asset_count,
+                      COUNT(DISTINCT ex.id) AS distinct_extractions
+               FROM attachment_asset_extractions link
+               JOIN attachment_extractions ex ON ex.id=link.extraction_id
+               WHERE link.source_artifact_id=? AND link.extractor_version=?
+               GROUP BY ex.extraction_status""",
+            (source_artifact_id, extractor_version),
+        ).fetchall()
+        counts: dict[str, int] = {
+            "asset_count": 0,
+            "distinct_extractions": 0,
+            "extracted": 0,
+            "truncated": 0,
+            "empty": 0,
+            "unsupported_type": 0,
+            "ambiguous_type": 0,
+            "too_large": 0,
+            "too_many_pages": 0,
+            "encrypted": 0,
+            "unsupported_encoding": 0,
+            "parser_unavailable": 0,
+            "corrupt": 0,
+            "failed": 0,
+        }
+        for row in rows:
+            status = str(row["extraction_status"])
+            counts["asset_count"] += int(row["asset_count"])
+            counts[status] = int(row["asset_count"])
+
+        distinct_row = connection.execute(
+            """SELECT COUNT(DISTINCT ex.id) AS count
+               FROM attachment_asset_extractions link
+               JOIN attachment_extractions ex ON ex.id=link.extraction_id
+               WHERE link.source_artifact_id=? AND link.extractor_version=?""",
+            (source_artifact_id, extractor_version),
+        ).fetchone()
+        counts["distinct_extractions"] = int(distinct_row["count"] or 0)
+
+        metadata = json.loads(source["metadata_json"])
+        metadata["attachment_extraction"] = {
+            "extractor_name": extractor_name,
+            "extractor_version": extractor_version,
+            **counts,
+            "completed_at": now,
+        }
+        connection.execute(
+            """UPDATE source_artifacts SET metadata_json=?
+               WHERE id=? AND workspace_id=?""",
+            (json_compact(metadata), source_artifact_id, workspace_id),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.attachment_text_extracted',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, source_artifact_id,
+                json_compact({
+                    "extractor_name": extractor_name,
+                    "extractor_version": extractor_version,
+                    **counts,
+                }),
+                now,
+            ),
+        )
+        return counts

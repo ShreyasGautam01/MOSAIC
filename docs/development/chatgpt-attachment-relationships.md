@@ -55,6 +55,7 @@ reference rows for that source atomically.
 
 ## Remaining work
 
-This slice establishes provenance links. It does not yet extract document text, build
-search indexes for attachments, preview files, transcribe audio, inspect images, or
-deduplicate payload storage across different source archives.
+This slice establishes provenance links. The next separate command can extract
+bounded document text from supported formats; see [ChatGPT attachment text extraction](chatgpt-attachment-extraction.md).
+It does not build search indexes, preview files, transcribe audio, inspect images, or
+deduplicate binary payload storage across different source archives.
