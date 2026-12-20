@@ -424,6 +424,14 @@ def extract_chatgpt_attachment_text(
         )
     if min(max_asset_bytes, max_total_bytes, max_text_chars, max_pdf_pages) < 1:
         raise ChatGPTAttachmentExtractionError("All extraction limits must be positive.")
+    if max_asset_bytes > 128 * 1024 * 1024:
+        raise ChatGPTAttachmentExtractionError("The per-asset byte limit cannot exceed 128 MiB.")
+    if max_total_bytes > 2 * 1024 * 1024 * 1024:
+        raise ChatGPTAttachmentExtractionError("The total extraction budget cannot exceed 2 GiB.")
+    if max_text_chars > 120_000:
+        raise ChatGPTAttachmentExtractionError("Extracted text is capped at 120,000 characters per asset.")
+    if max_pdf_pages > 1_000:
+        raise ChatGPTAttachmentExtractionError("PDF extraction is capped at 1,000 pages per asset.")
 
     try:
         inputs = get_chatgpt_attachment_extraction_inputs(
@@ -474,7 +482,6 @@ def extract_chatgpt_attachment_text(
     already_processed = 0
     reused_content_extractions = 0
     bytes_read = 0
-    active_limits = limits or PreflightLimits()
 
     try:
         with zipfile.ZipFile(archive_path) as archive:
@@ -486,14 +493,15 @@ def extract_chatgpt_attachment_text(
 
             for asset in inputs["assets"]:
                 asset_id = str(asset["id"])
-                if asset_id in existing_by_asset:
-                    already_processed += 1
-                    continue
-
                 extension, type_error = _effective_extension(
                     asset, extensions_by_asset.get(asset_id, [])
                 )
-                status: str
+                effective_extension = "[ambiguous]" if type_error == "ambiguous_type" else extension
+                existing = existing_by_asset.get(asset_id)
+                if existing and str(existing["effective_extension"]) == effective_extension:
+                    already_processed += 1
+                    continue
+
                 result = AttachmentExtractionResult(status="unsupported_type")
 
                 if type_error:
@@ -559,9 +567,9 @@ def extract_chatgpt_attachment_text(
                                     status="corrupt", error_code="asset_payload_read_failed"
                                 )
 
-                effective_extension = extension
-                if result.status == "ambiguous_type":
-                    effective_extension = "[ambiguous]"
+                effective_extension = (
+                    "[ambiguous]" if result.status == "ambiguous_type" else extension
+                )
                 text_sha256 = (
                     hashlib.sha256(result.text.encode("utf-8")).hexdigest()
                     if result.text else None
@@ -586,8 +594,12 @@ def extract_chatgpt_attachment_text(
                 newly_processed += 1
                 if persisted["reused"]:
                     reused_content_extractions += 1
-                if result.error_code and result.error_code == "reused_content_extraction":
-                    reused_content_extractions += 1
+                cache_by_identity[(str(asset["sha256"]), effective_extension)] = {
+                    "id": persisted["extraction_id"],
+                    "sha256": str(asset["sha256"]),
+                    "effective_extension": effective_extension,
+                    "extraction_status": result.status,
+                }
     except ChatGPTAttachmentExtractionError:
         raise
     except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
