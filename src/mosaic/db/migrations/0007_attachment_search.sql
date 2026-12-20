@@ -1,0 +1,207 @@
+-- Optional FTS index for extracted attachment text. This index is populated only
+-- when the workspace's ChatGPT provider policy explicitly allows indexing.
+
+CREATE VIRTUAL TABLE IF NOT EXISTS attachments_fts USING fts5(
+    asset_id UNINDEXED,
+    source_artifact_id UNINDEXED,
+    extraction_id UNINDEXED,
+    original_name UNINDEXED,
+    extension UNINDEXED,
+    content_text,
+    tokenize='unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS attachment_asset_extractions_ai
+AFTER INSERT ON attachment_asset_extractions
+WHEN EXISTS (
+    SELECT 1
+    FROM source_artifacts s
+    JOIN provider_policies p
+      ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+    WHERE s.id=new.source_artifact_id
+      AND s.workspace_id=new.workspace_id
+      AND s.provider='chatgpt'
+      AND p.product='consumer_chat'
+      AND p.allow_index=1
+)
+BEGIN
+    DELETE FROM attachments_fts WHERE asset_id=new.asset_id;
+    INSERT INTO attachments_fts(
+        asset_id,source_artifact_id,extraction_id,original_name,extension,content_text
+    )
+    SELECT a.id,s.id,e.id,COALESCE(a.original_name,a.archive_path),
+           new.effective_extension,e.extracted_text
+    FROM attachment_assets a
+    JOIN source_artifacts s ON s.id=a.source_artifact_id
+    JOIN attachment_extractions e ON e.id=new.extraction_id
+    JOIN provider_policies p
+      ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+    WHERE a.id=new.asset_id
+      AND s.id=new.source_artifact_id
+      AND s.workspace_id=new.workspace_id
+      AND p.product='consumer_chat'
+      AND p.allow_index=1
+      AND e.extraction_status IN ('extracted','truncated')
+      AND length(trim(e.extracted_text))>0
+      AND NOT EXISTS (
+          SELECT 1
+          FROM attachment_asset_extractions newer
+          WHERE newer.source_artifact_id=new.source_artifact_id
+            AND newer.asset_id=new.asset_id
+            AND (
+                newer.linked_at>new.linked_at
+                OR (
+                    newer.linked_at=new.linked_at
+                    AND newer.extractor_version>new.extractor_version
+                )
+            )
+      );
+END;
+
+CREATE TRIGGER IF NOT EXISTS attachment_asset_extractions_au
+AFTER UPDATE OF extraction_id,effective_extension,linked_at ON attachment_asset_extractions
+BEGIN
+    DELETE FROM attachments_fts WHERE asset_id=new.asset_id;
+    INSERT INTO attachments_fts(
+        asset_id,source_artifact_id,extraction_id,original_name,extension,content_text
+    )
+    SELECT a.id,s.id,e.id,COALESCE(a.original_name,a.archive_path),
+           new.effective_extension,e.extracted_text
+    FROM attachment_assets a
+    JOIN source_artifacts s ON s.id=a.source_artifact_id
+    JOIN attachment_extractions e ON e.id=new.extraction_id
+    JOIN provider_policies p
+      ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+    WHERE a.id=new.asset_id
+      AND s.id=new.source_artifact_id
+      AND s.workspace_id=new.workspace_id
+      AND s.provider='chatgpt'
+      AND p.product='consumer_chat'
+      AND p.allow_index=1
+      AND e.extraction_status IN ('extracted','truncated')
+      AND length(trim(e.extracted_text))>0
+      AND NOT EXISTS (
+          SELECT 1
+          FROM attachment_asset_extractions newer
+          WHERE newer.source_artifact_id=new.source_artifact_id
+            AND newer.asset_id=new.asset_id
+            AND (
+                newer.linked_at>new.linked_at
+                OR (
+                    newer.linked_at=new.linked_at
+                    AND newer.extractor_version>new.extractor_version
+                )
+            )
+      );
+END;
+
+CREATE TRIGGER IF NOT EXISTS attachment_asset_extractions_ad
+AFTER DELETE ON attachment_asset_extractions
+BEGIN
+    DELETE FROM attachments_fts WHERE asset_id=old.asset_id;
+    INSERT INTO attachments_fts(
+        asset_id,source_artifact_id,extraction_id,original_name,extension,content_text
+    )
+    SELECT a.id,s.id,e.id,COALESCE(a.original_name,a.archive_path),
+           l.effective_extension,e.extracted_text
+    FROM attachment_asset_extractions l
+    JOIN attachment_assets a ON a.id=l.asset_id
+    JOIN source_artifacts s ON s.id=l.source_artifact_id
+    JOIN attachment_extractions e ON e.id=l.extraction_id
+    JOIN provider_policies p
+      ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+    WHERE l.source_artifact_id=old.source_artifact_id
+      AND l.asset_id=old.asset_id
+      AND s.provider='chatgpt'
+      AND p.product='consumer_chat'
+      AND p.allow_index=1
+      AND e.extraction_status IN ('extracted','truncated')
+      AND length(trim(e.extracted_text))>0
+      AND NOT EXISTS (
+          SELECT 1
+          FROM attachment_asset_extractions newer
+          WHERE newer.source_artifact_id=l.source_artifact_id
+            AND newer.asset_id=l.asset_id
+            AND (
+                newer.linked_at>l.linked_at
+                OR (
+                    newer.linked_at=l.linked_at
+                    AND newer.extractor_version>l.extractor_version
+                )
+            )
+      );
+END;
+
+-- Match the existing provider-wide messages_fts and knowledge_fts policy behaviour.
+-- Revoking indexing deletes all attachment text from FTS; granting it rebuilds from
+-- the latest extraction link for each asset in that workspace/provider.
+CREATE TRIGGER IF NOT EXISTS provider_policy_attachment_index_au
+AFTER UPDATE OF allow_index ON provider_policies
+WHEN old.allow_index<>new.allow_index
+BEGIN
+    DELETE FROM attachments_fts
+    WHERE source_artifact_id IN (
+        SELECT id FROM source_artifacts
+        WHERE workspace_id=new.workspace_id AND provider=new.provider
+    );
+
+    INSERT INTO attachments_fts(
+        asset_id,source_artifact_id,extraction_id,original_name,extension,content_text
+    )
+    SELECT a.id,s.id,e.id,COALESCE(a.original_name,a.archive_path),
+           l.effective_extension,e.extracted_text
+    FROM attachment_asset_extractions l
+    JOIN attachment_assets a ON a.id=l.asset_id
+    JOIN source_artifacts s ON s.id=l.source_artifact_id
+    JOIN attachment_extractions e ON e.id=l.extraction_id
+    WHERE new.allow_index=1
+      AND new.product='consumer_chat'
+      AND s.workspace_id=new.workspace_id
+      AND s.provider=new.provider
+      AND e.extraction_status IN ('extracted','truncated')
+      AND length(trim(e.extracted_text))>0
+      AND NOT EXISTS (
+          SELECT 1
+          FROM attachment_asset_extractions newer
+          WHERE newer.source_artifact_id=l.source_artifact_id
+            AND newer.asset_id=l.asset_id
+            AND (
+                newer.linked_at>l.linked_at
+                OR (
+                    newer.linked_at=l.linked_at
+                    AND newer.extractor_version>l.extractor_version
+                )
+            )
+      );
+END;
+
+-- Backfill only if allow_index was already enabled before this migration.
+INSERT INTO attachments_fts(
+    asset_id,source_artifact_id,extraction_id,original_name,extension,content_text
+)
+SELECT a.id,s.id,e.id,COALESCE(a.original_name,a.archive_path),
+       l.effective_extension,e.extracted_text
+FROM attachment_asset_extractions l
+JOIN attachment_assets a ON a.id=l.asset_id
+JOIN source_artifacts s ON s.id=l.source_artifact_id
+JOIN attachment_extractions e ON e.id=l.extraction_id
+JOIN provider_policies p
+  ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+WHERE s.provider='chatgpt'
+  AND p.product='consumer_chat'
+  AND p.allow_index=1
+  AND e.extraction_status IN ('extracted','truncated')
+  AND length(trim(e.extracted_text))>0
+  AND NOT EXISTS (
+      SELECT 1
+      FROM attachment_asset_extractions newer
+      WHERE newer.source_artifact_id=l.source_artifact_id
+        AND newer.asset_id=l.asset_id
+        AND (
+            newer.linked_at>l.linked_at
+            OR (
+                newer.linked_at=l.linked_at
+                AND newer.extractor_version>l.extractor_version
+            )
+        )
+  );
