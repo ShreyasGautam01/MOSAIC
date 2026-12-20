@@ -1262,3 +1262,160 @@ def persist_chatgpt_attachment_catalog(
             "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
             "duplicate_content_groups": duplicate_groups,
         }
+
+
+def get_chatgpt_attachment_relationship_indexes(
+    database: Database, *, workspace_id: str, source_artifact_id: str
+) -> dict[str, list[dict[str, Any]]]:
+    """Load catalogued assets, library metadata, conversations and messages for linking."""
+    with closing(database.connect()) as connection:
+        assets = connection.execute(
+            """SELECT id,archive_path,asset_key,original_name,extension,sha256,byte_size
+               FROM attachment_assets
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY archive_path""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        metadata = connection.execute(
+            """SELECT id,record_index,asset_id,provider_file_id,file_name,
+                      origination_thread_id,origination_message_id,asset_match_status
+               FROM attachment_metadata
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY record_index""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        conversations = connection.execute(
+            """SELECT id,provider_conversation_id
+               FROM conversations
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY id""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        messages = connection.execute(
+            """SELECT m.id,m.conversation_id,m.provider_message_id,m.metadata_json
+               FROM messages m
+               JOIN conversations c ON c.id=m.conversation_id
+               WHERE c.workspace_id=? AND c.source_artifact_id=?
+               ORDER BY c.id,m.sequence_no""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        return {
+            "assets": [dict(row) for row in assets],
+            "metadata": [dict(row) for row in metadata],
+            "conversations": [dict(row) for row in conversations],
+            "messages": [
+                {
+                    "id": str(row["id"]),
+                    "conversation_id": str(row["conversation_id"]),
+                    "provider_message_id": row["provider_message_id"],
+                    "metadata": json.loads(row["metadata_json"]),
+                }
+                for row in messages
+            ],
+        }
+
+
+def persist_chatgpt_attachment_references(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    references: list[dict[str, Any]],
+    resolver_version: str,
+) -> dict[str, int]:
+    """Atomically replace stale resolver versions and upsert evidence-backed links."""
+    now = utc_now()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT provider,source_type,metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        if source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment references require a ChatGPT archive source")
+
+        connection.execute(
+            """DELETE FROM attachment_references
+               WHERE source_artifact_id=? AND resolver_version<>?""",
+            (source_artifact_id, resolver_version),
+        )
+        for reference in references:
+            connection.execute(
+                """INSERT INTO attachment_references(
+                    id,workspace_id,source_artifact_id,reference_key,reference_type,
+                    asset_id,metadata_id,conversation_id,message_id,
+                    provider_conversation_id,provider_message_id,archive_entry_path,
+                    raw_reference,normalized_asset_key,asset_resolution_status,
+                    message_resolution_status,resolver_version,evidence_json,created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_artifact_id,reference_key) DO UPDATE SET
+                    reference_type=excluded.reference_type,
+                    asset_id=excluded.asset_id,
+                    metadata_id=excluded.metadata_id,
+                    conversation_id=excluded.conversation_id,
+                    message_id=excluded.message_id,
+                    provider_conversation_id=excluded.provider_conversation_id,
+                    provider_message_id=excluded.provider_message_id,
+                    archive_entry_path=excluded.archive_entry_path,
+                    raw_reference=excluded.raw_reference,
+                    normalized_asset_key=excluded.normalized_asset_key,
+                    asset_resolution_status=excluded.asset_resolution_status,
+                    message_resolution_status=excluded.message_resolution_status,
+                    resolver_version=excluded.resolver_version,
+                    evidence_json=excluded.evidence_json,
+                    created_at=excluded.created_at""",
+                (
+                    new_id(), workspace_id, source_artifact_id, reference["reference_key"],
+                    reference["reference_type"], reference.get("asset_id"),
+                    reference.get("metadata_id"), reference.get("conversation_id"),
+                    reference.get("message_id"), reference.get("provider_conversation_id"),
+                    reference.get("provider_message_id"), reference.get("archive_entry_path"),
+                    reference.get("raw_reference", ""), reference.get("normalized_asset_key"),
+                    reference["asset_resolution_status"], reference["message_resolution_status"],
+                    resolver_version, json_compact(reference.get("evidence", {})), now,
+                ),
+            )
+
+        counts = connection.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN reference_type='message_pointer' THEN 1 ELSE 0 END) AS message_pointers,
+                      SUM(CASE WHEN reference_type='library_origin' THEN 1 ELSE 0 END) AS library_origins,
+                      SUM(CASE WHEN asset_resolution_status='resolved' THEN 1 ELSE 0 END) AS assets_resolved,
+                      SUM(CASE WHEN asset_resolution_status='asset_not_found' THEN 1 ELSE 0 END) AS assets_not_found,
+                      SUM(CASE WHEN asset_resolution_status='asset_ambiguous' THEN 1 ELSE 0 END) AS assets_ambiguous,
+                      SUM(CASE WHEN message_resolution_status='resolved' THEN 1 ELSE 0 END) AS messages_resolved,
+                      SUM(CASE WHEN message_resolution_status='conversation_only' THEN 1 ELSE 0 END) AS conversations_only,
+                      SUM(CASE WHEN message_resolution_status='conversation_not_found' THEN 1 ELSE 0 END) AS conversations_not_found,
+                      SUM(CASE WHEN message_resolution_status='conversation_ambiguous' THEN 1 ELSE 0 END) AS conversations_ambiguous,
+                      SUM(CASE WHEN message_resolution_status='message_not_found' THEN 1 ELSE 0 END) AS messages_not_found,
+                      SUM(CASE WHEN message_resolution_status='message_ambiguous' THEN 1 ELSE 0 END) AS messages_ambiguous
+               FROM attachment_references WHERE source_artifact_id=?""",
+            (source_artifact_id,),
+        ).fetchone()
+        result = {key: int(counts[key] or 0) for key in counts.keys()}
+
+        source_metadata = json.loads(source["metadata_json"])
+        source_metadata["attachment_relationships"] = {
+            "resolver_version": resolver_version,
+            **result,
+            "resolved_at": now,
+        }
+        connection.execute(
+            """UPDATE source_artifacts SET metadata_json=?
+               WHERE id=? AND workspace_id=?""",
+            (json_compact(source_metadata), source_artifact_id, workspace_id),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.attachment_relationships_resolved',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, source_artifact_id,
+                json_compact({"resolver_version": resolver_version, **result}),
+                now,
+            ),
+        )
+        return result
