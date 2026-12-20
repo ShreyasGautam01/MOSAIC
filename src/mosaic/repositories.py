@@ -703,6 +703,7 @@ def create_chatgpt_archive_import_job(
     sha256: str,
     byte_size: int,
     entry_paths: list[str],
+    parser_version: str = "0.3.0",
 ) -> tuple[str, str, bool]:
     """Create or find a resumable ChatGPT archive import.
 
@@ -718,7 +719,7 @@ def create_chatgpt_archive_import_job(
     }
     with database.transaction() as connection:
         existing = connection.execute(
-            """SELECT id,parse_status,storage_relpath FROM source_artifacts
+            """SELECT id,parse_status,storage_relpath,parser_version FROM source_artifacts
                WHERE workspace_id=? AND sha256=?""",
             (workspace_id, sha256),
         ).fetchone()
@@ -730,14 +731,65 @@ def create_chatgpt_archive_import_job(
                      AND entity_id=? ORDER BY created_at DESC LIMIT 1""",
                 (workspace_id, artifact_id),
             ).fetchone()
-            if existing["parse_status"] in {"complete", "partial"}:
+            if existing["parse_status"] == "complete":
                 if job and job["status"] == "completed":
                     return artifact_id, str(job["id"]), True
+
             if job:
                 payload = json.loads(job["payload_json"])
                 if payload.get("entry_paths") != entry_paths:
                     raise ValueError("Stored import manifest does not match the source archive")
+
+                if job["status"] == "completed":
+                    # Repair a completed partial import only when the parser version changes.
+                    # This avoids endless reprocessing for warnings the current parser cannot fix.
+                    if str(existing["parser_version"] or "") == parser_version:
+                        return artifact_id, str(job["id"]), True
+
+                    counts = connection.execute(
+                        """SELECT COUNT(DISTINCT c.id) AS conversations,COUNT(m.id) AS messages
+                           FROM conversations c
+                           LEFT JOIN messages m ON m.conversation_id=c.id
+                           WHERE c.source_artifact_id=?""",
+                        (artifact_id,),
+                    ).fetchone()
+                    repair_payload = dict(initial_payload)
+                    repair_payload["conversation_count"] = int(counts["conversations"])
+                    repair_payload["message_count"] = int(counts["messages"])
+                    repair_payload["repair_pass"] = True
+                    job_id = new_id()
+                    connection.execute(
+                        """INSERT INTO processing_jobs(
+                            id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                            payload_json,created_at,updated_at
+                        ) VALUES (?,?, 'chatgpt_archive_import',?,'queued',0,0,10,?,?,?)""",
+                        (job_id, workspace_id, artifact_id, json_compact(repair_payload), now, now),
+                    )
+                    connection.execute(
+                        """UPDATE source_artifacts SET parser_version=?,parse_status='processing'
+                           WHERE id=? AND workspace_id=?""",
+                        (parser_version, artifact_id, workspace_id),
+                    )
+                    connection.execute(
+                        """INSERT INTO audit_events(
+                            id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+                        ) VALUES (?,?, 'user','archive_import.repair_started',
+                                  'source_artifact',?,?,?)""",
+                        (
+                            new_id(), workspace_id, artifact_id,
+                            json_compact({
+                                "previous_parser_version": existing["parser_version"],
+                                "parser_version": parser_version,
+                                "existing_conversations": int(counts["conversations"]),
+                                "existing_messages": int(counts["messages"]),
+                            }),
+                            now,
+                        ),
+                    )
+                    return artifact_id, job_id, False
+
                 return artifact_id, str(job["id"]), False
+
             job_id = new_id()
             connection.execute(
                 """INSERT INTO processing_jobs(
@@ -759,7 +811,7 @@ def create_chatgpt_archive_import_job(
                       'unreviewed','retain',?)""",
             (
                 artifact_id, workspace_id, filename, storage_relpath, sha256, byte_size,
-                "application/zip", now, "chatgpt_export_batches", "0.2.0",
+                "application/zip", now, "chatgpt_export_batches", parser_version,
                 json_compact({"conversation_files": entry_paths}),
             ),
         )
@@ -874,9 +926,10 @@ def persist_chatgpt_archive_batch(
                     (artifact_id, provider_conversation_id),
                 ).fetchone()
                 if exists:
-                    payload.setdefault("warnings", []).append(
-                        f"Duplicate conversation ID skipped in {entry_path}."
-                    )
+                    if not payload.get("repair_pass"):
+                        payload.setdefault("warnings", []).append(
+                            f"Duplicate conversation ID skipped in {entry_path}."
+                        )
                     continue
 
             conversation_id = new_id()
