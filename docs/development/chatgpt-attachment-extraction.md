@@ -11,8 +11,9 @@ the outer archive or writes attachment binaries to a separate directory.
 - DOCX: reads only word/document.xml from the embedded document container, with
   limits on entry count, uncompressed size and XML size. DTD/entity declarations
   are rejected. Images and embedded files are not extracted.
-- PDF: extracts the text layer with pypdf. It does not perform OCR, render pages,
-  extract embedded files, or execute PDF actions. Install the optional PDF extra.
+- PDF: extracts the text layer with pypdf and fontTools support for embedded CFF Type1
+  font encodings. It does not perform OCR, render pages, extract embedded files, or
+  execute PDF actions. Install the optional attachments extra.
 
 Archives (including nested ZIP), images, audio, video, Parquet, and other file types
 remain catalogued but are not opened by this extractor.
@@ -38,9 +39,12 @@ $env:MOSAIC_DATA_DIR = "D:\MOSAIC\data"
 .\.venv\Scripts\mosaic-extract-chatgpt-attachments.exe "16e1bc0f-19de-4267-9eb7-aa10508d14e8" --confirm-extraction
 ~~~
 
-The attachment extra installs the open-source pypdf library for PDF text-layer
-extraction. Without it, other supported formats still work, while PDF records are
-reported as parser_unavailable.
+The attachments extra installs pypdf and fontTools. fontTools is used by pypdf to
+recover character mappings from embedded CFF Type1 fonts; without it, pypdf can warn
+that some font encodings are not fully parsed and PDF text may contain missing or
+incorrect characters. The extractor version is 0.1.1 so rerunning after this dependency
+change creates an updated extraction result instead of silently reusing text extracted
+without fontTools. The prior version's records are retained as history.
 
 ## Resource and storage limits
 
