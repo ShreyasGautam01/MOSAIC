@@ -1079,3 +1079,186 @@ def fail_chatgpt_archive_import_job(
             "UPDATE source_artifacts SET parse_status=? WHERE id=? AND workspace_id=?",
             (parse_status, artifact_id, workspace_id),
         )
+
+
+def get_chatgpt_archive_source(
+    database: Database, *, workspace_id: str, source_artifact_id: str
+) -> dict[str, Any] | None:
+    """Load a retained ChatGPT archive source within the selected workspace."""
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            """SELECT id,workspace_id,provider,source_type,storage_relpath,sha256,
+                      byte_size,parse_status,metadata_json
+               FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["metadata"] = json.loads(result.pop("metadata_json"))
+        return result
+
+
+def persist_chatgpt_attachment_catalog(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    assets: list[dict[str, Any]],
+    library_records: list[dict[str, Any]],
+    catalog_version: str,
+) -> dict[str, int]:
+    """Atomically upsert physical assets and source-provided library metadata."""
+    now = utc_now()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT provider,source_type,metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        if source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment cataloguing requires a ChatGPT archive source")
+
+        asset_ids_by_path: dict[str, str] = {}
+        for asset in assets:
+            existing = connection.execute(
+                """SELECT id FROM attachment_assets
+                   WHERE source_artifact_id=? AND archive_path=?""",
+                (source_artifact_id, asset["archive_path"]),
+            ).fetchone()
+            asset_id = str(existing["id"]) if existing else new_id()
+            connection.execute(
+                """INSERT INTO attachment_assets(
+                    id,workspace_id,source_artifact_id,archive_path,asset_key,original_name,
+                    extension,byte_size,sha256,zip_crc32,catalog_version,catalogued_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_artifact_id,archive_path) DO UPDATE SET
+                    asset_key=excluded.asset_key,
+                    original_name=excluded.original_name,
+                    extension=excluded.extension,
+                    byte_size=excluded.byte_size,
+                    sha256=excluded.sha256,
+                    zip_crc32=excluded.zip_crc32,
+                    catalog_version=excluded.catalog_version,
+                    catalogued_at=excluded.catalogued_at""",
+                (
+                    asset_id, workspace_id, source_artifact_id, asset["archive_path"],
+                    asset["asset_key"], asset.get("original_name"), asset["extension"],
+                    asset["byte_size"], asset["sha256"], asset["zip_crc32"],
+                    catalog_version, now,
+                ),
+            )
+            saved = connection.execute(
+                """SELECT id FROM attachment_assets
+                   WHERE source_artifact_id=? AND archive_path=?""",
+                (source_artifact_id, asset["archive_path"]),
+            ).fetchone()
+            asset_ids_by_path[asset["archive_path"]] = str(saved["id"])
+
+        for record in library_records:
+            record_index = int(record["record_index"])
+            existing = connection.execute(
+                """SELECT id FROM attachment_metadata
+                   WHERE source_artifact_id=? AND record_index=?""",
+                (source_artifact_id, record_index),
+            ).fetchone()
+            metadata_id = str(existing["id"]) if existing else new_id()
+            asset_path = record.get("asset_archive_path")
+            asset_id = asset_ids_by_path.get(str(asset_path)) if asset_path else None
+            connection.execute(
+                """INSERT INTO attachment_metadata(
+                    id,workspace_id,source_artifact_id,record_index,asset_id,
+                    provider_file_id,file_name,file_extension,origination_thread_id,
+                    origination_message_id,library_artifact_type,content_backing_kind,
+                    is_visible,asset_match_status,metadata_json,catalogued_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_artifact_id,record_index) DO UPDATE SET
+                    asset_id=excluded.asset_id,
+                    provider_file_id=excluded.provider_file_id,
+                    file_name=excluded.file_name,
+                    file_extension=excluded.file_extension,
+                    origination_thread_id=excluded.origination_thread_id,
+                    origination_message_id=excluded.origination_message_id,
+                    library_artifact_type=excluded.library_artifact_type,
+                    content_backing_kind=excluded.content_backing_kind,
+                    is_visible=excluded.is_visible,
+                    asset_match_status=excluded.asset_match_status,
+                    metadata_json=excluded.metadata_json,
+                    catalogued_at=excluded.catalogued_at""",
+                (
+                    metadata_id, workspace_id, source_artifact_id, record_index, asset_id,
+                    record.get("provider_file_id"), record.get("file_name"),
+                    record.get("file_extension"), record.get("origination_thread_id"),
+                    record.get("origination_message_id"), record.get("library_artifact_type"),
+                    record.get("content_backing_kind"), record.get("is_visible"),
+                    record["asset_match_status"], json_compact(record.get("metadata", {})), now,
+                ),
+            )
+
+        asset_count = int(connection.execute(
+            "SELECT COUNT(*) FROM attachment_assets WHERE source_artifact_id=?",
+            (source_artifact_id,),
+        ).fetchone()[0])
+        metadata_counts = connection.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN asset_match_status='matched' THEN 1 ELSE 0 END) AS matched,
+                      SUM(CASE WHEN asset_match_status='unmatched' THEN 1 ELSE 0 END) AS unmatched,
+                      SUM(CASE WHEN asset_match_status='ambiguous' THEN 1 ELSE 0 END) AS ambiguous
+               FROM attachment_metadata WHERE source_artifact_id=?""",
+            (source_artifact_id,),
+        ).fetchone()
+        duplicate_groups = int(connection.execute(
+            """SELECT COUNT(*) FROM (
+                   SELECT sha256,byte_size FROM attachment_assets
+                   WHERE source_artifact_id=?
+                   GROUP BY sha256,byte_size HAVING COUNT(*) > 1
+               )""",
+            (source_artifact_id,),
+        ).fetchone()[0])
+
+        source_metadata = json.loads(source["metadata_json"])
+        source_metadata["attachment_catalog"] = {
+            "catalog_version": catalog_version,
+            "asset_count": asset_count,
+            "library_record_count": int(metadata_counts["total"] or 0),
+            "matched_library_records": int(metadata_counts["matched"] or 0),
+            "unmatched_library_records": int(metadata_counts["unmatched"] or 0),
+            "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
+            "duplicate_content_groups": duplicate_groups,
+            "catalogued_at": now,
+        }
+        connection.execute(
+            """UPDATE source_artifacts SET metadata_json=?
+               WHERE id=? AND workspace_id=?""",
+            (json_compact(source_metadata), source_artifact_id, workspace_id),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.attachments_catalogued',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, source_artifact_id,
+                json_compact({
+                    "asset_count": asset_count,
+                    "library_record_count": int(metadata_counts["total"] or 0),
+                    "matched_library_records": int(metadata_counts["matched"] or 0),
+                    "unmatched_library_records": int(metadata_counts["unmatched"] or 0),
+                    "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
+                    "duplicate_content_groups": duplicate_groups,
+                    "catalog_version": catalog_version,
+                }),
+                now,
+            ),
+        )
+        return {
+            "asset_count": asset_count,
+            "library_record_count": int(metadata_counts["total"] or 0),
+            "matched_library_records": int(metadata_counts["matched"] or 0),
+            "unmatched_library_records": int(metadata_counts["unmatched"] or 0),
+            "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
+            "duplicate_content_groups": duplicate_groups,
+        }

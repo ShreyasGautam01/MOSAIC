@@ -57,10 +57,11 @@ committing its resume checkpoint.
 - Reports progress after each committed conversation JSON file.
 - Uses the existing processing_jobs table for durable progress and retry state.
 
-Attachments remain preserved in the retained original ZIP in this slice. The attachment
-catalog, attachment-to-message relationships, binary deduplication, and document text
-extraction are separate subsequent work. This command does not unpack nested ZIP
-attachments or execute imported code.
+Attachments remain preserved in the retained original ZIP during conversation import.
+After import, the separate [ChatGPT attachment inventory](chatgpt-attachment-catalog.md)
+command can catalogue .dat entries and library metadata. Attachment-to-message links and
+document text extraction remain subsequent work. Neither command unpacks nested ZIP
+attachments or executes imported code.
 
 ## Preflight and acceptance
 
