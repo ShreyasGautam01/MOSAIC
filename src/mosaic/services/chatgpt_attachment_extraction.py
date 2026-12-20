@@ -577,31 +577,35 @@ def extract_chatgpt_attachment_text(
                     hashlib.sha256(result.text.encode("utf-8")).hexdigest()
                     if result.text else None
                 )
-                persisted = persist_chatgpt_attachment_extraction(
-                    database,
-                    workspace_id=workspace_id,
-                    source_artifact_id=source_artifact_id,
-                    asset_id=asset_id,
-                    sha256=str(asset["sha256"]),
-                    effective_extension=effective_extension,
-                    extractor_name=EXTRACTOR_NAME,
-                    extractor_version=extractor_version,
-                    extraction_status=result.status,
-                    extracted_text=result.text,
-                    text_sha256=text_sha256,
-                    character_count=len(result.text),
-                    is_truncated=result.is_truncated,
-                    error_code=result.error_code,
-                    metadata={
-                        **(result.metadata or {}),
-                        "policy": {
-                            "max_asset_bytes": max_asset_bytes,
-                            "max_total_bytes": max_total_bytes,
-                            "max_text_chars": max_text_chars,
-                            "max_pdf_pages": max_pdf_pages,
+                try:
+                    persisted = persist_chatgpt_attachment_extraction(
+                        database,
+                        workspace_id=workspace_id,
+                        source_artifact_id=source_artifact_id,
+                        asset_id=asset_id,
+                        sha256=str(asset["sha256"]),
+                        effective_extension=effective_extension,
+                        extractor_name=EXTRACTOR_NAME,
+                        extractor_version=extractor_version,
+                        extraction_status=result.status,
+                        extracted_text=result.text,
+                        text_sha256=text_sha256,
+                        character_count=len(result.text),
+                        is_truncated=result.is_truncated,
+                        error_code=result.error_code,
+                        metadata={
+                            **(result.metadata or {}),
+                            "policy": {
+                                "max_asset_bytes": max_asset_bytes,
+                                "max_total_bytes": max_total_bytes,
+                                "max_text_chars": max_text_chars,
+                                "max_pdf_pages": max_pdf_pages,
+                            },
                         },
-                    },
-                )
+                    )
+    
+                except PermissionError as exc:
+                    raise ChatGPTAttachmentExtractionError(str(exc)) from exc
                 newly_processed += 1
                 if persisted["reused"]:
                     reused_content_extractions += 1
