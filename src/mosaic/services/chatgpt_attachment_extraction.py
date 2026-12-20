@@ -220,7 +220,7 @@ def _extract_docx(
 
     # DOCX XML may be UTF-8 or UTF-16. Removing NUL bytes first makes the
     # declaration guard work for both byte encodings before ElementTree sees it.
-    if _XML_DTD_PATTERN.search(xml_bytes.replace(b"\\x00", b"")):
+    if _XML_DTD_PATTERN.search(xml_bytes.replace(b"\x00", b"")):
         return AttachmentExtractionResult(
             status="corrupt", error_code="docx_dtd_not_allowed"
         )
