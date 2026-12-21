@@ -191,6 +191,10 @@ BEGIN
       );
 END;
 
+-- The previous migration may already have populated this FTS table using allow_index.
+-- Clear it before rebuilding under the independent attachment permission to avoid duplicates.
+DELETE FROM attachments_fts;
+
 -- Backfill only if allow_attachment_index was already enabled before this migration.
 INSERT INTO attachments_fts(
     asset_id,source_artifact_id,extraction_id,original_name,extension,content_text
