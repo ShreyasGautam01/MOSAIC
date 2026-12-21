@@ -177,9 +177,16 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             allow_strategy_analysis=permissions.allow_strategy_analysis,
             allow_cross_provider_transfer=permissions.allow_cross_provider_transfer,
         )
+        with closing(database.connect()) as connection:
+            saved = connection.execute(
+                """SELECT allow_attachment_index FROM provider_policies
+                   WHERE workspace_id=? AND provider=? AND product='consumer_chat'""",
+                (workspace_id(), provider_key),
+            ).fetchone()
         return {
             "provider": provider_key,
             **permissions.model_dump(),
+            "allow_attachment_index": bool(saved["allow_attachment_index"]) if saved else False,
             "policy_status": "unreviewed",
             "notice": "User permissions are recorded separately from provider policy review.",
         }
