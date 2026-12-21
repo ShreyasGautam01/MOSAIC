@@ -60,8 +60,8 @@ It is workspace-scoped and limits results to 1-100.
 - No OCR, image/audio/video processing, embeddings, or semantic ranking is performed.
 - Permission triggers delete the ChatGPT attachment FTS rows on revocation and rebuild
   them when indexing is enabled again.
-- Search checks allow_index again at query time so a stale index cannot be returned
-  when permission is disabled.
+- Search checks allow_attachment_index again at query time so a stale index cannot be returned
+  when attachment indexing is disabled.
 
 FTS5 uses token-based lexical matching. A query with multiple terms requires all terms,
 matching the existing message and knowledge search convention.
