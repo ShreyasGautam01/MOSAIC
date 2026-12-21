@@ -5,21 +5,26 @@ adds a separate SQLite FTS5 index for text extracted from supported attachment f
 
 ## Permission model
 
-The index is controlled by the existing ChatGPT provider allow_index permission. It is
-disabled by default. When enabled, SQLite indexes extracted/truncated attachment text;
-when disabled, the attachment FTS rows are deleted. Re-enabling the permission rebuilds
-the attachment index from existing extraction records.
+Attachment indexing has its own ChatGPT provider permission: allow_attachment_index.
+It is independent of allow_index, which controls conversation-message and knowledge
+full-text indexing. Both permissions are disabled by default for new workspaces.
 
-**Important:** allow_index is provider-wide. Enabling it also activates MOSAIC's existing
-message and knowledge full-text indexing for ChatGPT, not only attachment indexing.
-It does not enable semantic analysis, embeddings, model training or cross-provider transfer.
+When allow_attachment_index is enabled, SQLite indexes extracted/truncated attachment
+text. Disabling it deletes attachment FTS rows; re-enabling it rebuilds the index from
+existing extraction records. This setting does not change message or knowledge indexes.
 
-Set the permission explicitly using the local API:
+For existing workspaces, migration 0008 initializes allow_attachment_index from the
+previous allow_index value. This preserves the user's prior explicit provider-wide
+indexing choice. Future changes to either setting are independent.
+
+Set the attachment permission explicitly using the local API while leaving message and
+knowledge indexing disabled:
 
 ~~~powershell
 $body = @{
   allow_store = $true
-  allow_index = $true
+  allow_index = $false
+  allow_attachment_index = $true
   allow_derive = $false
   allow_strategy_analysis = $false
   allow_cross_provider_transfer = $false
@@ -65,10 +70,10 @@ matching the existing message and knowledge search convention.
 ## Desktop application
 
 The Conversations workspace has separate **Messages** and **Attachments** search modes.
-The Settings workspace exposes the ChatGPT full-text indexing permission. It is disabled
-by default. Switching it on affects all ChatGPT sources in the workspace: original
-conversation messages, searchable knowledge text, and extracted attachment text.
-Switching it off removes the corresponding ChatGPT FTS rows.
+The Settings workspace exposes separate ChatGPT message/knowledge and attachment text
+indexing permissions. Attachment indexing can be enabled without indexing conversation
+messages or knowledge text. Each control removes only its corresponding FTS rows when
+switched off.
 
 The attachment mode reports the filename, type, size, source archive and an extracted-text
 excerpt. It does not expose a binary download or preview in this slice.
