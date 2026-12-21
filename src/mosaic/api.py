@@ -60,6 +60,7 @@ class ProviderPermissions(BaseModel):
 
     allow_store: bool = False
     allow_index: bool = False
+    allow_attachment_index: bool | None = None
     allow_derive: bool = False
     allow_strategy_analysis: bool = False
     allow_cross_provider_transfer: bool = False
@@ -152,7 +153,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     def provider_settings() -> list[dict[str, Any]]:
         with closing(database.connect()) as connection:
             rows = connection.execute(
-                """SELECT provider,product,policy_status,allow_store,allow_index,allow_derive,
+                """SELECT provider,product,policy_status,allow_store,allow_index,allow_attachment_index,allow_derive,
                           allow_strategy_analysis,allow_cross_provider_transfer,allow_model_training,
                           reviewed_at,notes
                    FROM provider_policies WHERE workspace_id=? ORDER BY provider""",
@@ -171,6 +172,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             provider_key,
             allow_store=permissions.allow_store,
             allow_index=permissions.allow_index,
+            allow_attachment_index=permissions.allow_attachment_index,
             allow_derive=permissions.allow_derive,
             allow_strategy_analysis=permissions.allow_strategy_analysis,
             allow_cross_provider_transfer=permissions.allow_cross_provider_transfer,
