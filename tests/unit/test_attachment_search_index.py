@@ -69,29 +69,30 @@ def _seed_extracted_asset(database: Database, workspace_id: str) -> tuple[str, s
     return source_id, asset_id
 
 
-def _set_index_permission(database: Database, workspace_id: str, enabled: bool) -> None:
+def _set_attachment_index_permission(database: Database, workspace_id: str, enabled: bool) -> None:
     record_user_permissions(
         database,
         workspace_id,
         "chatgpt",
         allow_store=True,
-        allow_index=enabled,
+        allow_index=False,
+        allow_attachment_index=enabled,
         allow_derive=False,
         allow_strategy_analysis=False,
         allow_cross_provider_transfer=False,
     )
 
 
-def test_attachment_search_is_absent_until_index_permission_is_enabled(database: Database) -> None:
+def test_attachment_search_is_absent_until_attachment_permission_is_enabled(database: Database) -> None:
     workspace_id = ensure_default_workspace(database)
-    _set_index_permission(database, workspace_id, False)
+    _set_attachment_index_permission(database, workspace_id, False)
     source_id, _ = _seed_extracted_asset(database, workspace_id)
 
     assert search_attachments(database, workspace_id, "quantum eigenvalues") == []
     with database.connect() as connection:
         assert connection.execute("SELECT COUNT(*) FROM attachments_fts").fetchone()[0] == 0
 
-    _set_index_permission(database, workspace_id, True)
+    _set_attachment_index_permission(database, workspace_id, True)
 
     results = search_attachments(database, workspace_id, "quantum eigenvalues")
     assert len(results) == 1
@@ -103,16 +104,16 @@ def test_attachment_search_is_absent_until_index_permission_is_enabled(database:
     with database.connect() as connection:
         assert connection.execute("SELECT COUNT(*) FROM attachments_fts").fetchone()[0] == 1
 
-    _set_index_permission(database, workspace_id, False)
+    _set_attachment_index_permission(database, workspace_id, False)
 
     assert search_attachments(database, workspace_id, "quantum eigenvalues") == []
     with database.connect() as connection:
         assert connection.execute("SELECT COUNT(*) FROM attachments_fts").fetchone()[0] == 0
 
 
-def test_enabling_index_permission_rebuilds_existing_attachment_search_rows(database: Database) -> None:
+def test_enabling_attachment_permission_rebuilds_existing_search_rows(database: Database) -> None:
     workspace_id = ensure_default_workspace(database)
-    _set_index_permission(database, workspace_id, True)
+    _set_attachment_index_permission(database, workspace_id, True)
     source_id, _ = _seed_extracted_asset(database, workspace_id)
 
     results = search_attachments(database, workspace_id, "linear operators")
@@ -122,9 +123,56 @@ def test_enabling_index_permission_rebuilds_existing_attachment_search_rows(data
 
 def test_attachment_search_query_and_limit_are_workspace_scoped(database: Database) -> None:
     workspace_id = ensure_default_workspace(database)
-    _set_index_permission(database, workspace_id, True)
+    _set_attachment_index_permission(database, workspace_id, True)
     _seed_extracted_asset(database, workspace_id)
 
     assert search_attachments(database, workspace_id, "not-in-the-document") == []
     assert search_attachments(database, "different-workspace", "quantum") == []
     assert search_attachments(database, workspace_id, "quantum", limit=1)[0]["file_name"] == "quantum-notes.txt"
+
+def test_message_and_attachment_index_permissions_are_independent(database: Database) -> None:
+    workspace_id = ensure_default_workspace(database)
+    record_user_permissions(
+        database,
+        workspace_id,
+        "chatgpt",
+        allow_store=True,
+        allow_index=True,
+        allow_attachment_index=False,
+        allow_derive=False,
+        allow_strategy_analysis=False,
+        allow_cross_provider_transfer=False,
+    )
+    source_id, _ = _seed_extracted_asset(database, workspace_id)
+
+    assert search_attachments(database, workspace_id, "quantum eigenvalues") == []
+    with database.connect() as connection:
+        assert connection.execute("SELECT COUNT(*) FROM attachments_fts").fetchone()[0] == 0
+        policy = connection.execute(
+            "SELECT allow_index,allow_attachment_index FROM provider_policies WHERE workspace_id=? AND provider='chatgpt'",
+            (workspace_id,),
+        ).fetchone()
+        assert policy["allow_index"] == 1
+        assert policy["allow_attachment_index"] == 0
+
+    record_user_permissions(
+        database,
+        workspace_id,
+        "chatgpt",
+        allow_store=True,
+        allow_index=False,
+        allow_attachment_index=True,
+        allow_derive=False,
+        allow_strategy_analysis=False,
+        allow_cross_provider_transfer=False,
+    )
+    results = search_attachments(database, workspace_id, "quantum eigenvalues")
+    assert len(results) == 1
+    assert results[0]["source_artifact_id"] == source_id
+    with database.connect() as connection:
+        policy = connection.execute(
+            "SELECT allow_index,allow_attachment_index FROM provider_policies WHERE workspace_id=? AND provider='chatgpt'",
+            (workspace_id,),
+        ).fetchone()
+        assert policy["allow_index"] == 0
+        assert policy["allow_attachment_index"] == 1
