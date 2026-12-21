@@ -692,3 +692,22 @@ def test_attachment_index_permission_is_independent_in_settings_api(client):
     chatgpt = next(row for row in rows if row["provider"] == "chatgpt")
     assert chatgpt["allow_index"] == 0
     assert chatgpt["allow_attachment_index"] == 1
+
+    # Older API clients that omit the new permission must not reset it.
+    legacy_update = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": True,
+            "allow_derive": False,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert legacy_update.status_code == 200, legacy_update.text
+    assert legacy_update.json()["allow_attachment_index"] is True
+    preserved = next(
+        row for row in client.get("/api/v1/settings/providers").json()
+        if row["provider"] == "chatgpt"
+    )
+    assert preserved["allow_attachment_index"] == 1
