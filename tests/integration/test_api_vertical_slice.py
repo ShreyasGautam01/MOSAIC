@@ -673,3 +673,22 @@ def test_objective_response_rechecks_source_transfer_policy(client, chatgpt_zip)
     })
     assert blocked.status_code == 400
     assert "cross-provider transfer" in blocked.json()["detail"].lower()
+def test_attachment_index_permission_is_independent_in_settings_api(client):
+    updated = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": False,
+            "allow_attachment_index": True,
+            "allow_derive": False,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["allow_attachment_index"] is True
+
+    rows = client.get("/api/v1/settings/providers").json()
+    chatgpt = next(row for row in rows if row["provider"] == "chatgpt")
+    assert chatgpt["allow_index"] == 0
+    assert chatgpt["allow_attachment_index"] == 1
