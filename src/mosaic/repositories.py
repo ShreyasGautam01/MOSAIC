@@ -63,7 +63,13 @@ def record_user_permissions(
     allow_derive: bool,
     allow_strategy_analysis: bool,
     allow_cross_provider_transfer: bool,
+    allow_attachment_index: bool | None = None,
 ) -> None:
+    """Persist local data permissions without coupling attachment and message indexing.
+
+    None preserves an existing attachment-index choice for callers that have not
+    adopted the narrower permission yet. New provider rows default it to disabled.
+    """
     now = utc_now()
     note = (
         "User-configured local data permissions. These settings record the user's choice; "
@@ -73,12 +79,13 @@ def record_user_permissions(
         connection.execute(
             """INSERT INTO provider_policies(
                 id,workspace_id,provider,product,policy_status,allow_store,allow_index,
-                allow_derive,allow_strategy_analysis,allow_cross_provider_transfer,
+                allow_attachment_index,allow_derive,allow_strategy_analysis,allow_cross_provider_transfer,
                 allow_model_training,notes,created_at,updated_at
-            ) VALUES (?,?,?,'consumer_chat','unreviewed',?,?,?,?,?,0,?,?,?)
+            ) VALUES (?,?,?,'consumer_chat','unreviewed',?,?,?,?,?,?,0,?,?,?)
             ON CONFLICT(workspace_id,provider,product) DO UPDATE SET
                 allow_store=excluded.allow_store,
                 allow_index=excluded.allow_index,
+                allow_attachment_index=COALESCE(?,provider_policies.allow_attachment_index),
                 allow_derive=excluded.allow_derive,
                 allow_strategy_analysis=excluded.allow_strategy_analysis,
                 allow_cross_provider_transfer=excluded.allow_cross_provider_transfer,
@@ -86,8 +93,9 @@ def record_user_permissions(
                 updated_at=excluded.updated_at""",
             (
                 new_id(), workspace_id, provider, int(allow_store), int(allow_index),
-                int(allow_derive), int(allow_strategy_analysis), int(allow_cross_provider_transfer),
-                note, now, now,
+                int(bool(allow_attachment_index)), int(allow_derive), int(allow_strategy_analysis),
+                int(allow_cross_provider_transfer), note, now, now,
+                int(allow_attachment_index) if allow_attachment_index is not None else None,
             ),
         )
 
@@ -356,6 +364,7 @@ def get_policy_flags(database: Database, workspace_id: str, provider: str) -> di
         return {
             "allow_store": False,
             "allow_index": False,
+            "allow_attachment_index": False,
             "allow_derive": False,
             "allow_strategy_analysis": False,
             "allow_cross_provider_transfer": False,
@@ -363,8 +372,8 @@ def get_policy_flags(database: Database, workspace_id: str, provider: str) -> di
     return {
         name: bool(row[name])
         for name in (
-            "allow_store", "allow_index", "allow_derive", "allow_strategy_analysis",
-            "allow_cross_provider_transfer",
+            "allow_store", "allow_index", "allow_attachment_index", "allow_derive",
+            "allow_strategy_analysis", "allow_cross_provider_transfer",
         )
     }
 
@@ -1693,7 +1702,7 @@ def search_attachments(
     query: str,
     limit: int = 30,
 ) -> list[dict[str, Any]]:
-    """Search extracted attachment text only when the provider index permission is active."""
+    """Search extracted attachment text only when attachment indexing is permitted."""
     import re
 
     terms = re.findall(r"[\w-]{2,80}", query, flags=re.UNICODE)[:12]
@@ -1719,7 +1728,7 @@ def search_attachments(
                  AND s.provider='chatgpt'
                  AND s.retention_state!='deleted'
                  AND p.product='consumer_chat'
-                 AND p.allow_index=1
+                 AND p.allow_attachment_index=1
                ORDER BY rank LIMIT ?""",
             (fts_query, workspace_id, limit),
         ).fetchall()
