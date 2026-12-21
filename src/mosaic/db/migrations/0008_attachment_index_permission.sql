@@ -148,8 +148,8 @@ BEGIN
       );
 END;
 
--- Match the existing provider-wide messages_fts and knowledge_fts policy behaviour.
--- Revoking indexing deletes all attachment text from FTS; granting it rebuilds from
+-- Keep attachment FTS lifecycle independent from messages_fts and knowledge_fts.
+-- Revoking attachment indexing deletes its FTS rows; granting it rebuilds from
 -- the latest extraction link for each asset in that workspace/provider.
 CREATE TRIGGER IF NOT EXISTS provider_policy_attachment_index_au
 AFTER UPDATE OF allow_attachment_index ON provider_policies
