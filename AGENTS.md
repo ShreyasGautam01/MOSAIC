@@ -33,6 +33,16 @@ These instructions apply to all changes in this repository.
 - Run `pytest`, `python -m compileall -q src tests`, and `ruff check .` before proposing a change. Run frontend typecheck/build when dependencies are available.
 - Report exactly which checks ran and which could not run. Never state that tests passed unless they were executed.
 
+## Development skill
+
+For architecture, backend/frontend, UI/UX, performance, and deployment work, read and apply [the Web Development 100x Master skill](.agents/skills/web-dev-100x-master/SKILL.md).
+
+- Treat the skill as complementary engineering guidance. Product invariants, security boundaries, local-first design, and repository-specific instructions in this file, `docs/SPEC.md`, and applicable ADRs take precedence if a generic example conflicts.
+- Adapt it to MOSAIC's actual stack: FastAPI/Pydantic/SQLite backend and React/TypeScript/Vite frontend. Do not add Next.js/RSC, Prisma, Zod/Valibot, TanStack Query, cloud auth/RLS, SEO infrastructure, or external services merely because they appear as examples. Introduce dependencies only when a measured need justifies them.
+- Use Pydantic for backend contracts and the existing explicit frontend DTO/types and validation patterns at frontend boundaries. Do not expose database rows or repository models directly as API contracts.
+- Apply UI, accessibility, responsive-layout, performance, and reduced-motion guidance where relevant to this local application. SEO, public marketing, and remote deployment directives are out of scope unless the product scope changes.
+- Apply closed-loop verification appropriate to each change. For application code, run backend tests, compilation, lint, frontend typecheck/build, and runtime/browser checks where available. For documentation-only changes, validate Markdown/frontmatter as appropriate. Report only checks actually executed and state blockers accurately.
+
 ## Git and release discipline
 
 - GitHub updates are authorised on feature branches for this project.
