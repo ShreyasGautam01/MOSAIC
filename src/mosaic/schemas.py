@@ -51,9 +51,9 @@ class CanonicalConversation(BaseModel):
 
     @field_validator("messages")
     @classmethod
-    def require_messages(cls, value: list[CanonicalMessage]) -> list[CanonicalMessage]:
-        if not value:
-            raise ValueError("A conversation must contain at least one message")
+    def bound_message_count(cls, value: list[CanonicalMessage]) -> list[CanonicalMessage]:
+        # Empty conversations are valid provider records: preserve their title,
+        # timestamps and metadata even when the export has no message nodes.
         if len(value) > 100_000:
             raise ValueError("Conversation exceeds the 100,000-message safety limit")
         return value

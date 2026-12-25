@@ -21,6 +21,7 @@ from mosaic.repositories import (
     create_analysis_handoff,
     get_analysis_handoff,
     ensure_default_workspace,
+    get_attachment_detail,
     get_conversation,
     get_policy_flags,
     list_conversations,
@@ -29,6 +30,7 @@ from mosaic.repositories import (
     record_provider_policy_review,
     record_user_permissions,
     require_provider_transfer_review,
+    search_attachments,
     search_messages,
 )
 from mosaic.schemas import (
@@ -58,6 +60,7 @@ class ProviderPermissions(BaseModel):
 
     allow_store: bool = False
     allow_index: bool = False
+    allow_attachment_index: bool | None = None
     allow_derive: bool = False
     allow_strategy_analysis: bool = False
     allow_cross_provider_transfer: bool = False
@@ -150,7 +153,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     def provider_settings() -> list[dict[str, Any]]:
         with closing(database.connect()) as connection:
             rows = connection.execute(
-                """SELECT provider,product,policy_status,allow_store,allow_index,allow_derive,
+                """SELECT provider,product,policy_status,allow_store,allow_index,allow_attachment_index,allow_derive,
                           allow_strategy_analysis,allow_cross_provider_transfer,allow_model_training,
                           reviewed_at,notes
                    FROM provider_policies WHERE workspace_id=? ORDER BY provider""",
@@ -169,13 +172,21 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             provider_key,
             allow_store=permissions.allow_store,
             allow_index=permissions.allow_index,
+            allow_attachment_index=permissions.allow_attachment_index,
             allow_derive=permissions.allow_derive,
             allow_strategy_analysis=permissions.allow_strategy_analysis,
             allow_cross_provider_transfer=permissions.allow_cross_provider_transfer,
         )
+        with closing(database.connect()) as connection:
+            saved = connection.execute(
+                """SELECT allow_attachment_index FROM provider_policies
+                   WHERE workspace_id=? AND provider=? AND product='consumer_chat'""",
+                (workspace_id(), provider_key),
+            ).fetchone()
         return {
             "provider": provider_key,
             **permissions.model_dump(),
+            "allow_attachment_index": bool(saved["allow_attachment_index"]) if saved else False,
             "policy_status": "unreviewed",
             "notice": "User permissions are recorded separately from provider policy review.",
         }
@@ -273,6 +284,21 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         if not 1 <= limit <= 100:
             raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
         return search_messages(database, workspace_id(), q, limit)
+
+    @app.get("/api/v1/search/attachments")
+    def search_attachments_route(q: str, limit: int = 30) -> list[dict[str, Any]]:
+        if len(q) > 300:
+            raise HTTPException(status_code=400, detail="Search query is too long")
+        if not 1 <= limit <= 100:
+            raise HTTPException(status_code=400, detail="limit must be between 1 and 100")
+        return search_attachments(database, workspace_id(), q, limit)
+
+    @app.get("/api/v1/attachments/{asset_id}")
+    def attachment_detail(asset_id: str) -> dict[str, Any]:
+        result = get_attachment_detail(database, workspace_id(), asset_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Attachment not found")
+        return result
 
     @app.get("/api/v1/search/knowledge")
     def search_knowledge_route(q: str, limit: int = 30) -> list[dict[str, Any]]:

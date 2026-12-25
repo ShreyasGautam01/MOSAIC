@@ -126,6 +126,7 @@ def _parse_mapping_conversation(raw: dict[str, Any]) -> CanonicalConversation:
         parent_provider_id = node_to_provider_id.get(str(parent_id)) if parent_id else None
         metadata = _safe_metadata(message.get("metadata"))
         metadata["node_id"] = node_id
+        metadata["parent_node_id"] = str(parent_id) if parent_id is not None else None
         messages.append(
             CanonicalMessage(
                 provider_message_id=node_to_provider_id[node_id],
@@ -146,8 +147,6 @@ def _parse_mapping_conversation(raw: dict[str, Any]) -> CanonicalConversation:
             )
         )
 
-    if not messages:
-        raise ImportFormatError("Conversation contains no parseable messages")
     started = parse_datetime(raw.get("create_time"))
     ended = parse_datetime(raw.get("update_time"))
     return CanonicalConversation(
@@ -195,8 +194,6 @@ def _parse_flat_conversation(raw: dict[str, Any]) -> CanonicalConversation:
                 metadata=_safe_metadata(item.get("metadata")),
             )
         )
-    if not messages:
-        raise ImportFormatError("Conversation contains no parseable messages")
     return CanonicalConversation(
         provider_conversation_id=str(raw.get("id") or raw.get("conversation_id") or "") or None,
         title=str(raw.get("title") or "Untitled conversation")[:500],

@@ -71,6 +71,28 @@ def test_import_search_report_and_duplicate(client, chatgpt_zip) -> None:
     assert duplicate.json()["conversation_count"] == 0
 
 
+def test_attachment_detail_endpoint_returns_not_found_for_unknown_asset(client) -> None:
+    response = client.get("/api/v1/attachments/not-a-real-asset")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Attachment not found"
+
+
+def test_attachment_search_endpoint_is_workspace_scoped_and_validates_limits(client) -> None:
+    empty = client.get("/api/v1/search/attachments", params={"q": "quantum"})
+    assert empty.status_code == 200
+    assert empty.json() == []
+
+    invalid_limit = client.get(
+        "/api/v1/search/attachments", params={"q": "quantum", "limit": 0}
+    )
+    assert invalid_limit.status_code == 400
+
+    long_query = client.get(
+        "/api/v1/search/attachments", params={"q": "x" * 301}
+    )
+    assert long_query.status_code == 400
+
+
 def test_import_requires_explicit_local_storage_confirmation(client, chatgpt_zip) -> None:
     response = client.post(
         "/api/v1/imports",
@@ -651,3 +673,41 @@ def test_objective_response_rechecks_source_transfer_policy(client, chatgpt_zip)
     })
     assert blocked.status_code == 400
     assert "cross-provider transfer" in blocked.json()["detail"].lower()
+def test_attachment_index_permission_is_independent_in_settings_api(client):
+    updated = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": False,
+            "allow_attachment_index": True,
+            "allow_derive": False,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["allow_attachment_index"] is True
+
+    rows = client.get("/api/v1/settings/providers").json()
+    chatgpt = next(row for row in rows if row["provider"] == "chatgpt")
+    assert chatgpt["allow_index"] == 0
+    assert chatgpt["allow_attachment_index"] == 1
+
+    # Older API clients that omit the new permission must not reset it.
+    legacy_update = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": True,
+            "allow_derive": False,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert legacy_update.status_code == 200, legacy_update.text
+    assert legacy_update.json()["allow_attachment_index"] is True
+    preserved = next(
+        row for row in client.get("/api/v1/settings/providers").json()
+        if row["provider"] == "chatgpt"
+    )
+    assert preserved["allow_attachment_index"] == 1

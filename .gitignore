@@ -29,3 +29,7 @@ dist/
 Thumbs.db
 .vscode/
 .idea/
+
+# Private local archive inspection reports
+preflight-report*.json
+*.preflight-report.json

@@ -63,7 +63,13 @@ def record_user_permissions(
     allow_derive: bool,
     allow_strategy_analysis: bool,
     allow_cross_provider_transfer: bool,
+    allow_attachment_index: bool | None = None,
 ) -> None:
+    """Persist local data permissions without coupling attachment and message indexing.
+
+    None preserves an existing attachment-index choice for callers that have not
+    adopted the narrower permission yet. New provider rows default it to disabled.
+    """
     now = utc_now()
     note = (
         "User-configured local data permissions. These settings record the user's choice; "
@@ -73,12 +79,13 @@ def record_user_permissions(
         connection.execute(
             """INSERT INTO provider_policies(
                 id,workspace_id,provider,product,policy_status,allow_store,allow_index,
-                allow_derive,allow_strategy_analysis,allow_cross_provider_transfer,
+                allow_attachment_index,allow_derive,allow_strategy_analysis,allow_cross_provider_transfer,
                 allow_model_training,notes,created_at,updated_at
-            ) VALUES (?,?,?,'consumer_chat','unreviewed',?,?,?,?,?,0,?,?,?)
+            ) VALUES (?,?,?,'consumer_chat','unreviewed',?,?,?,?,?,?,0,?,?,?)
             ON CONFLICT(workspace_id,provider,product) DO UPDATE SET
                 allow_store=excluded.allow_store,
                 allow_index=excluded.allow_index,
+                allow_attachment_index=COALESCE(?,provider_policies.allow_attachment_index),
                 allow_derive=excluded.allow_derive,
                 allow_strategy_analysis=excluded.allow_strategy_analysis,
                 allow_cross_provider_transfer=excluded.allow_cross_provider_transfer,
@@ -86,8 +93,9 @@ def record_user_permissions(
                 updated_at=excluded.updated_at""",
             (
                 new_id(), workspace_id, provider, int(allow_store), int(allow_index),
-                int(allow_derive), int(allow_strategy_analysis), int(allow_cross_provider_transfer),
-                note, now, now,
+                int(bool(allow_attachment_index)), int(allow_derive), int(allow_strategy_analysis),
+                int(allow_cross_provider_transfer), note, now, now,
+                int(allow_attachment_index) if allow_attachment_index is not None else None,
             ),
         )
 
@@ -214,15 +222,24 @@ def persist_import(
                     now, content_hash, json_compact(conversation.metadata),
                 ),
             )
-            message_id_by_provider: dict[str, str] = {}
-            deferred_parents: list[tuple[str, str]] = []
+            message_id_by_node: dict[str, str] = {}
+            message_ids_by_provider: dict[str, list[str]] = {}
+            deferred_parents: list[tuple[str, str | None, str | None]] = []
             for message in conversation.messages:
                 message_id = new_id()
                 provider_message_id = message.provider_message_id or message_id
-                message_id_by_provider[provider_message_id] = message_id
                 metadata = dict(message.metadata)
-                if message.parent_provider_message_id:
-                    deferred_parents.append((message_id, message.parent_provider_message_id))
+                node_id = metadata.get("node_id")
+                parent_node_id = metadata.get("parent_node_id")
+                if node_id is not None:
+                    message_id_by_node[str(node_id)] = message_id
+                message_ids_by_provider.setdefault(provider_message_id, []).append(message_id)
+                if parent_node_id is not None or message.parent_provider_message_id:
+                    deferred_parents.append((
+                        message_id,
+                        str(parent_node_id) if parent_node_id is not None else None,
+                        message.parent_provider_message_id,
+                    ))
                 content_hash_message = hashlib.sha256(message.content_text.encode("utf-8")).hexdigest()
                 connection.execute(
                     """INSERT INTO messages(
@@ -238,8 +255,14 @@ def persist_import(
                         json_compact(metadata),
                     ),
                 )
-            for child_id, parent_provider_id in deferred_parents:
-                parent_id = message_id_by_provider.get(parent_provider_id)
+            for child_id, parent_node_id, parent_provider_id in deferred_parents:
+                parent_id: str | None = None
+                if parent_node_id is not None:
+                    parent_id = message_id_by_node.get(parent_node_id)
+                elif parent_provider_id:
+                    candidates = message_ids_by_provider.get(parent_provider_id, [])
+                    if len(candidates) == 1:
+                        parent_id = candidates[0]
                 if parent_id and parent_id != child_id:
                     connection.execute(
                         "UPDATE messages SET parent_message_id=? WHERE id=?",
@@ -341,6 +364,7 @@ def get_policy_flags(database: Database, workspace_id: str, provider: str) -> di
         return {
             "allow_store": False,
             "allow_index": False,
+            "allow_attachment_index": False,
             "allow_derive": False,
             "allow_strategy_analysis": False,
             "allow_cross_provider_transfer": False,
@@ -348,8 +372,8 @@ def get_policy_flags(database: Database, workspace_id: str, provider: str) -> di
     return {
         name: bool(row[name])
         for name in (
-            "allow_store", "allow_index", "allow_derive", "allow_strategy_analysis",
-            "allow_cross_provider_transfer",
+            "allow_store", "allow_index", "allow_attachment_index", "allow_derive",
+            "allow_strategy_analysis", "allow_cross_provider_transfer",
         )
     }
 
@@ -678,3 +702,1127 @@ def get_knowledge_sources(database: Database, knowledge_id: str) -> list[dict[st
             (knowledge_id,),
         ).fetchall()
         return [dict(row) for row in rows]
+
+def create_chatgpt_archive_import_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    filename: str,
+    storage_relpath: str,
+    sha256: str,
+    byte_size: int,
+    entry_paths: list[str],
+    parser_version: str = "0.3.0",
+) -> tuple[str, str, bool]:
+    """Create or find a resumable ChatGPT archive import.
+
+    Returns (source_artifact_id, job_id, already_complete).
+    """
+    now = utc_now()
+    initial_payload = {
+        "entry_paths": entry_paths,
+        "next_entry_index": 0,
+        "conversation_count": 0,
+        "message_count": 0,
+        "warnings": [],
+    }
+    with database.transaction() as connection:
+        existing = connection.execute(
+            """SELECT id,parse_status,storage_relpath,parser_version FROM source_artifacts
+               WHERE workspace_id=? AND sha256=?""",
+            (workspace_id, sha256),
+        ).fetchone()
+        if existing:
+            artifact_id = str(existing["id"])
+            job = connection.execute(
+                """SELECT id,payload_json,status FROM processing_jobs
+                   WHERE workspace_id=? AND job_type='chatgpt_archive_import'
+                     AND entity_id=? ORDER BY created_at DESC LIMIT 1""",
+                (workspace_id, artifact_id),
+            ).fetchone()
+            if existing["parse_status"] == "complete":
+                if job and job["status"] == "completed":
+                    return artifact_id, str(job["id"]), True
+
+            if job:
+                payload = json.loads(job["payload_json"])
+                if payload.get("entry_paths") != entry_paths:
+                    raise ValueError("Stored import manifest does not match the source archive")
+
+                if job["status"] == "completed":
+                    # Repair a completed partial import only when the parser version changes.
+                    # This avoids endless reprocessing for warnings the current parser cannot fix.
+                    if str(existing["parser_version"] or "") == parser_version:
+                        return artifact_id, str(job["id"]), True
+
+                    counts = connection.execute(
+                        """SELECT COUNT(DISTINCT c.id) AS conversations,COUNT(m.id) AS messages
+                           FROM conversations c
+                           LEFT JOIN messages m ON m.conversation_id=c.id
+                           WHERE c.source_artifact_id=?""",
+                        (artifact_id,),
+                    ).fetchone()
+                    repair_payload = dict(initial_payload)
+                    repair_payload["conversation_count"] = int(counts["conversations"])
+                    repair_payload["message_count"] = int(counts["messages"])
+                    repair_payload["repair_pass"] = True
+                    job_id = new_id()
+                    connection.execute(
+                        """INSERT INTO processing_jobs(
+                            id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                            payload_json,created_at,updated_at
+                        ) VALUES (?,?, 'chatgpt_archive_import',?,'queued',0,0,10,?,?,?)""",
+                        (job_id, workspace_id, artifact_id, json_compact(repair_payload), now, now),
+                    )
+                    connection.execute(
+                        """UPDATE source_artifacts SET parser_version=?,parse_status='processing'
+                           WHERE id=? AND workspace_id=?""",
+                        (parser_version, artifact_id, workspace_id),
+                    )
+                    connection.execute(
+                        """INSERT INTO audit_events(
+                            id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+                        ) VALUES (?,?, 'user','archive_import.repair_started',
+                                  'source_artifact',?,?,?)""",
+                        (
+                            new_id(), workspace_id, artifact_id,
+                            json_compact({
+                                "previous_parser_version": existing["parser_version"],
+                                "parser_version": parser_version,
+                                "existing_conversations": int(counts["conversations"]),
+                                "existing_messages": int(counts["messages"]),
+                            }),
+                            now,
+                        ),
+                    )
+                    return artifact_id, job_id, False
+
+                return artifact_id, str(job["id"]), False
+
+            job_id = new_id()
+            connection.execute(
+                """INSERT INTO processing_jobs(
+                    id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                    payload_json,created_at,updated_at
+                ) VALUES (?,?, 'chatgpt_archive_import',?,'queued',0,0,10,?,?,?)""",
+                (job_id, workspace_id, artifact_id, json_compact(initial_payload), now, now),
+            )
+            return artifact_id, job_id, False
+
+        artifact_id = new_id()
+        job_id = new_id()
+        connection.execute(
+            """INSERT INTO source_artifacts(
+                id,workspace_id,provider,source_type,original_filename,storage_relpath,
+                sha256,byte_size,mime_type,imported_at,parser_name,parser_version,
+                parse_status,policy_status,retention_state,metadata_json
+            ) VALUES (?,?, 'chatgpt','archive',?,?,?,?,?,?,?,?,'processing',
+                      'unreviewed','retain',?)""",
+            (
+                artifact_id, workspace_id, filename, storage_relpath, sha256, byte_size,
+                "application/zip", now, "chatgpt_export_batches", parser_version,
+                json_compact({"conversation_files": entry_paths}),
+            ),
+        )
+        connection.execute(
+            """INSERT INTO processing_jobs(
+                id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                payload_json,created_at,updated_at
+            ) VALUES (?,?, 'chatgpt_archive_import',?,'queued',0,0,10,?,?,?)""",
+            (job_id, workspace_id, artifact_id, json_compact(initial_payload), now, now),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.created','source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, artifact_id,
+                json_compact({"provider": "chatgpt", "conversation_files": len(entry_paths),
+                              "byte_size": byte_size}),
+                now,
+            ),
+        )
+    return artifact_id, job_id, False
+
+
+def get_chatgpt_archive_import_job(
+    database: Database, *, workspace_id: str, job_id: str
+) -> dict[str, Any] | None:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            """SELECT id,entity_id,status,progress,attempts,max_attempts,
+                      error_code,error_message_safe,payload_json
+               FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='chatgpt_archive_import'""",
+            (job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["payload"] = json.loads(result.pop("payload_json"))
+        return result
+
+
+def begin_chatgpt_archive_import_job(
+    database: Database, *, workspace_id: str, job_id: str
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        row = connection.execute(
+            """SELECT status,attempts,max_attempts FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='chatgpt_archive_import'""",
+            (job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            raise LookupError("Archive import job was not found")
+        if row["status"] == "completed":
+            return
+        if int(row["attempts"]) >= int(row["max_attempts"]):
+            raise RuntimeError("Archive import reached its retry limit")
+        connection.execute(
+            """UPDATE processing_jobs
+               SET status='running',attempts=attempts+1,started_at=COALESCE(started_at,?),
+                   updated_at=?,error_code=NULL,error_message_safe=NULL
+               WHERE id=? AND workspace_id=?""",
+            (now, now, job_id, workspace_id),
+        )
+
+
+def persist_chatgpt_archive_batch(
+    database: Database,
+    *,
+    workspace_id: str,
+    artifact_id: str,
+    job_id: str,
+    expected_entry_index: int,
+    entry_count: int,
+    entry_path: str,
+    conversations: list[CanonicalConversation],
+    parser_warnings: list[str],
+) -> bool:
+    """Persist one JSON batch and advance its resume cursor atomically.
+
+    Returns False when another worker has already advanced this job beyond the
+    supplied batch. A crash cannot commit the rows without committing the cursor.
+    """
+    now = utc_now()
+    with database.transaction() as connection:
+        job = connection.execute(
+            """SELECT payload_json,status FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND entity_id=?
+                 AND job_type='chatgpt_archive_import'""",
+            (job_id, workspace_id, artifact_id),
+        ).fetchone()
+        if not job:
+            raise LookupError("Archive import job was not found")
+        payload = json.loads(job["payload_json"])
+        current_index = int(payload.get("next_entry_index", 0))
+        if current_index > expected_entry_index:
+            return False
+        if current_index < expected_entry_index:
+            raise RuntimeError("Archive import resume cursor moved unexpectedly")
+        if job["status"] not in {"running", "queued"}:
+            raise RuntimeError("Archive import job is not in a runnable state")
+
+        inserted_conversations = 0
+        inserted_messages = 0
+        for conversation in conversations:
+            provider_conversation_id = conversation.provider_conversation_id
+            if provider_conversation_id is not None:
+                exists = connection.execute(
+                    """SELECT 1 FROM conversations
+                       WHERE source_artifact_id=? AND provider_conversation_id=?""",
+                    (artifact_id, provider_conversation_id),
+                ).fetchone()
+                if exists:
+                    if not payload.get("repair_pass"):
+                        payload.setdefault("warnings", []).append(
+                            f"Duplicate conversation ID skipped in {entry_path}."
+                        )
+                    continue
+
+            conversation_id = new_id()
+            content_hash = hashlib.sha256(
+                "\n".join(message.content_text for message in conversation.messages).encode("utf-8")
+            ).hexdigest()
+            connection.execute(
+                """INSERT INTO conversations(
+                    id,workspace_id,source_artifact_id,provider,provider_conversation_id,
+                    title,started_at,ended_at,imported_at,content_hash,metadata_json
+                ) VALUES (?,?,?,'chatgpt',?,?,?,?,?,?,?)""",
+                (
+                    conversation_id, workspace_id, artifact_id, provider_conversation_id,
+                    conversation.title,
+                    conversation.started_at.isoformat() if conversation.started_at else None,
+                    conversation.ended_at.isoformat() if conversation.ended_at else None,
+                    now, content_hash, json_compact(conversation.metadata),
+                ),
+            )
+
+            message_id_by_node: dict[str, str] = {}
+            message_ids_by_provider: dict[str, list[str]] = {}
+            deferred_parents: list[tuple[str, str | None, str | None]] = []
+            for message in conversation.messages:
+                message_id = new_id()
+                provider_message_id = message.provider_message_id or message_id
+                metadata = dict(message.metadata)
+                node_id = metadata.get("node_id")
+                parent_node_id = metadata.get("parent_node_id")
+                if node_id is not None:
+                    message_id_by_node[str(node_id)] = message_id
+                message_ids_by_provider.setdefault(provider_message_id, []).append(message_id)
+                content_hash_message = hashlib.sha256(
+                    message.content_text.encode("utf-8")
+                ).hexdigest()
+                connection.execute(
+                    """INSERT INTO messages(
+                        id,conversation_id,provider_message_id,parent_message_id,sequence_no,
+                        role,author_label,model_label,created_at,content_text,content_hash,
+                        modality,metadata_json
+                    ) VALUES (?,?,?,NULL,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        message_id, conversation_id, provider_message_id, message.sequence_no,
+                        message.role, message.author_label, message.model_label,
+                        message.created_at.isoformat() if message.created_at else None,
+                        message.content_text, content_hash_message, message.modality,
+                        json_compact(metadata),
+                    ),
+                )
+                if parent_node_id is not None or message.parent_provider_message_id:
+                    deferred_parents.append((
+                        message_id,
+                        str(parent_node_id) if parent_node_id is not None else None,
+                        message.parent_provider_message_id,
+                    ))
+                inserted_messages += 1
+
+            for child_id, parent_node_id, parent_provider_id in deferred_parents:
+                parent_id: str | None = None
+                if parent_node_id is not None:
+                    parent_id = message_id_by_node.get(parent_node_id)
+                elif parent_provider_id:
+                    candidates = message_ids_by_provider.get(parent_provider_id, [])
+                    if len(candidates) == 1:
+                        parent_id = candidates[0]
+                if parent_id and parent_id != child_id:
+                    connection.execute(
+                        "UPDATE messages SET parent_message_id=? WHERE id=?",
+                        (parent_id, child_id),
+                    )
+            inserted_conversations += 1
+
+        payload["next_entry_index"] = expected_entry_index + 1
+        payload["conversation_count"] = int(payload.get("conversation_count", 0)) + inserted_conversations
+        payload["message_count"] = int(payload.get("message_count", 0)) + inserted_messages
+        if parser_warnings:
+            payload.setdefault("warnings", []).extend(
+                f"{entry_path}: {warning}" for warning in parser_warnings
+            )
+        completed = payload["next_entry_index"] >= entry_count
+        progress = payload["next_entry_index"] / max(entry_count, 1)
+        connection.execute(
+            """UPDATE processing_jobs
+               SET payload_json=?,progress=?,status=?,updated_at=?,completed_at=?
+               WHERE id=? AND workspace_id=?""",
+            (
+                json_compact(payload), progress, "completed" if completed else "running",
+                now, now if completed else None, job_id, workspace_id,
+            ),
+        )
+        if completed:
+            parse_status = "partial" if payload.get("warnings") else "complete"
+            connection.execute(
+                """UPDATE source_artifacts SET parse_status=?,metadata_json=?
+                   WHERE id=? AND workspace_id=?""",
+                (
+                    parse_status,
+                    json_compact({
+                        "conversation_files": payload.get("entry_paths", []),
+                        "warnings": payload.get("warnings", []),
+                        "conversation_count": payload["conversation_count"],
+                        "message_count": payload["message_count"],
+                    }),
+                    artifact_id, workspace_id,
+                ),
+            )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.batch_committed','source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, artifact_id,
+                json_compact({
+                    "entry": entry_path, "entry_index": expected_entry_index,
+                    "conversations": inserted_conversations, "messages": inserted_messages,
+                    "progress": progress,
+                }),
+                now,
+            ),
+        )
+        return True
+
+
+def fail_chatgpt_archive_import_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    artifact_id: str,
+    job_id: str,
+    error_code: str,
+    safe_message: str,
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS count FROM conversations WHERE source_artifact_id=?",
+            (artifact_id,),
+        ).fetchone()
+        parse_status = "partial" if row and int(row["count"]) else "failed"
+        connection.execute(
+            """UPDATE processing_jobs
+               SET status='failed',error_code=?,error_message_safe=?,updated_at=?
+               WHERE id=? AND workspace_id=?""",
+            (error_code[:80], safe_message[:500], now, job_id, workspace_id),
+        )
+        connection.execute(
+            "UPDATE source_artifacts SET parse_status=? WHERE id=? AND workspace_id=?",
+            (parse_status, artifact_id, workspace_id),
+        )
+
+
+def get_chatgpt_archive_source(
+    database: Database, *, workspace_id: str, source_artifact_id: str
+) -> dict[str, Any] | None:
+    """Load a retained ChatGPT archive source within the selected workspace."""
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            """SELECT id,workspace_id,provider,source_type,storage_relpath,sha256,
+                      byte_size,parse_status,metadata_json
+               FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["metadata"] = json.loads(result.pop("metadata_json"))
+        return result
+
+
+def persist_chatgpt_attachment_catalog(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    assets: list[dict[str, Any]],
+    library_records: list[dict[str, Any]],
+    catalog_version: str,
+) -> dict[str, int]:
+    """Atomically upsert physical assets and source-provided library metadata."""
+    now = utc_now()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT provider,source_type,metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        if source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment cataloguing requires a ChatGPT archive source")
+
+        asset_ids_by_path: dict[str, str] = {}
+        for asset in assets:
+            existing = connection.execute(
+                """SELECT id FROM attachment_assets
+                   WHERE source_artifact_id=? AND archive_path=?""",
+                (source_artifact_id, asset["archive_path"]),
+            ).fetchone()
+            asset_id = str(existing["id"]) if existing else new_id()
+            connection.execute(
+                """INSERT INTO attachment_assets(
+                    id,workspace_id,source_artifact_id,archive_path,asset_key,original_name,
+                    extension,byte_size,sha256,zip_crc32,catalog_version,catalogued_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_artifact_id,archive_path) DO UPDATE SET
+                    asset_key=excluded.asset_key,
+                    original_name=excluded.original_name,
+                    extension=excluded.extension,
+                    byte_size=excluded.byte_size,
+                    sha256=excluded.sha256,
+                    zip_crc32=excluded.zip_crc32,
+                    catalog_version=excluded.catalog_version,
+                    catalogued_at=excluded.catalogued_at""",
+                (
+                    asset_id, workspace_id, source_artifact_id, asset["archive_path"],
+                    asset["asset_key"], asset.get("original_name"), asset["extension"],
+                    asset["byte_size"], asset["sha256"], asset["zip_crc32"],
+                    catalog_version, now,
+                ),
+            )
+            saved = connection.execute(
+                """SELECT id FROM attachment_assets
+                   WHERE source_artifact_id=? AND archive_path=?""",
+                (source_artifact_id, asset["archive_path"]),
+            ).fetchone()
+            asset_ids_by_path[asset["archive_path"]] = str(saved["id"])
+
+        for record in library_records:
+            record_index = int(record["record_index"])
+            existing = connection.execute(
+                """SELECT id FROM attachment_metadata
+                   WHERE source_artifact_id=? AND record_index=?""",
+                (source_artifact_id, record_index),
+            ).fetchone()
+            metadata_id = str(existing["id"]) if existing else new_id()
+            asset_path = record.get("asset_archive_path")
+            asset_id = asset_ids_by_path.get(str(asset_path)) if asset_path else None
+            connection.execute(
+                """INSERT INTO attachment_metadata(
+                    id,workspace_id,source_artifact_id,record_index,asset_id,
+                    provider_file_id,file_name,file_extension,origination_thread_id,
+                    origination_message_id,library_artifact_type,content_backing_kind,
+                    is_visible,asset_match_status,metadata_json,catalogued_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_artifact_id,record_index) DO UPDATE SET
+                    asset_id=excluded.asset_id,
+                    provider_file_id=excluded.provider_file_id,
+                    file_name=excluded.file_name,
+                    file_extension=excluded.file_extension,
+                    origination_thread_id=excluded.origination_thread_id,
+                    origination_message_id=excluded.origination_message_id,
+                    library_artifact_type=excluded.library_artifact_type,
+                    content_backing_kind=excluded.content_backing_kind,
+                    is_visible=excluded.is_visible,
+                    asset_match_status=excluded.asset_match_status,
+                    metadata_json=excluded.metadata_json,
+                    catalogued_at=excluded.catalogued_at""",
+                (
+                    metadata_id, workspace_id, source_artifact_id, record_index, asset_id,
+                    record.get("provider_file_id"), record.get("file_name"),
+                    record.get("file_extension"), record.get("origination_thread_id"),
+                    record.get("origination_message_id"), record.get("library_artifact_type"),
+                    record.get("content_backing_kind"), record.get("is_visible"),
+                    record["asset_match_status"], json_compact(record.get("metadata", {})), now,
+                ),
+            )
+
+        asset_count = int(connection.execute(
+            "SELECT COUNT(*) FROM attachment_assets WHERE source_artifact_id=?",
+            (source_artifact_id,),
+        ).fetchone()[0])
+        metadata_counts = connection.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN asset_match_status='matched' THEN 1 ELSE 0 END) AS matched,
+                      SUM(CASE WHEN asset_match_status='unmatched' THEN 1 ELSE 0 END) AS unmatched,
+                      SUM(CASE WHEN asset_match_status='ambiguous' THEN 1 ELSE 0 END) AS ambiguous
+               FROM attachment_metadata WHERE source_artifact_id=?""",
+            (source_artifact_id,),
+        ).fetchone()
+        duplicate_groups = int(connection.execute(
+            """SELECT COUNT(*) FROM (
+                   SELECT sha256,byte_size FROM attachment_assets
+                   WHERE source_artifact_id=?
+                   GROUP BY sha256,byte_size HAVING COUNT(*) > 1
+               )""",
+            (source_artifact_id,),
+        ).fetchone()[0])
+
+        source_metadata = json.loads(source["metadata_json"])
+        source_metadata["attachment_catalog"] = {
+            "catalog_version": catalog_version,
+            "asset_count": asset_count,
+            "library_record_count": int(metadata_counts["total"] or 0),
+            "matched_library_records": int(metadata_counts["matched"] or 0),
+            "unmatched_library_records": int(metadata_counts["unmatched"] or 0),
+            "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
+            "duplicate_content_groups": duplicate_groups,
+            "catalogued_at": now,
+        }
+        connection.execute(
+            """UPDATE source_artifacts SET metadata_json=?
+               WHERE id=? AND workspace_id=?""",
+            (json_compact(source_metadata), source_artifact_id, workspace_id),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.attachments_catalogued',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, source_artifact_id,
+                json_compact({
+                    "asset_count": asset_count,
+                    "library_record_count": int(metadata_counts["total"] or 0),
+                    "matched_library_records": int(metadata_counts["matched"] or 0),
+                    "unmatched_library_records": int(metadata_counts["unmatched"] or 0),
+                    "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
+                    "duplicate_content_groups": duplicate_groups,
+                    "catalog_version": catalog_version,
+                }),
+                now,
+            ),
+        )
+        return {
+            "asset_count": asset_count,
+            "library_record_count": int(metadata_counts["total"] or 0),
+            "matched_library_records": int(metadata_counts["matched"] or 0),
+            "unmatched_library_records": int(metadata_counts["unmatched"] or 0),
+            "ambiguous_library_records": int(metadata_counts["ambiguous"] or 0),
+            "duplicate_content_groups": duplicate_groups,
+        }
+
+
+def get_chatgpt_attachment_relationship_indexes(
+    database: Database, *, workspace_id: str, source_artifact_id: str
+) -> dict[str, list[dict[str, Any]]]:
+    """Load catalogued assets, library metadata, conversations and messages for linking."""
+    with closing(database.connect()) as connection:
+        assets = connection.execute(
+            """SELECT id,archive_path,asset_key,original_name,extension,sha256,byte_size
+               FROM attachment_assets
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY archive_path""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        metadata = connection.execute(
+            """SELECT id,record_index,asset_id,provider_file_id,file_name,
+                      origination_thread_id,origination_message_id,asset_match_status
+               FROM attachment_metadata
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY record_index""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        conversations = connection.execute(
+            """SELECT id,provider_conversation_id
+               FROM conversations
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY id""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        messages = connection.execute(
+            """SELECT m.id,m.conversation_id,m.provider_message_id,m.metadata_json
+               FROM messages m
+               JOIN conversations c ON c.id=m.conversation_id
+               WHERE c.workspace_id=? AND c.source_artifact_id=?
+               ORDER BY c.id,m.sequence_no""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        return {
+            "assets": [dict(row) for row in assets],
+            "metadata": [dict(row) for row in metadata],
+            "conversations": [dict(row) for row in conversations],
+            "messages": [
+                {
+                    "id": str(row["id"]),
+                    "conversation_id": str(row["conversation_id"]),
+                    "provider_message_id": row["provider_message_id"],
+                    "metadata": json.loads(row["metadata_json"]),
+                }
+                for row in messages
+            ],
+        }
+
+
+def persist_chatgpt_attachment_references(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    references: list[dict[str, Any]],
+    resolver_version: str,
+) -> dict[str, int]:
+    """Atomically replace stale resolver versions and upsert evidence-backed links."""
+    now = utc_now()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT provider,source_type,metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        if source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment references require a ChatGPT archive source")
+
+        connection.execute(
+            """DELETE FROM attachment_references
+               WHERE source_artifact_id=? AND resolver_version<>?""",
+            (source_artifact_id, resolver_version),
+        )
+        for reference in references:
+            connection.execute(
+                """INSERT INTO attachment_references(
+                    id,workspace_id,source_artifact_id,reference_key,reference_type,
+                    asset_id,metadata_id,conversation_id,message_id,
+                    provider_conversation_id,provider_message_id,archive_entry_path,
+                    raw_reference,normalized_asset_key,asset_resolution_status,
+                    message_resolution_status,resolver_version,evidence_json,created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source_artifact_id,reference_key) DO UPDATE SET
+                    reference_type=excluded.reference_type,
+                    asset_id=excluded.asset_id,
+                    metadata_id=excluded.metadata_id,
+                    conversation_id=excluded.conversation_id,
+                    message_id=excluded.message_id,
+                    provider_conversation_id=excluded.provider_conversation_id,
+                    provider_message_id=excluded.provider_message_id,
+                    archive_entry_path=excluded.archive_entry_path,
+                    raw_reference=excluded.raw_reference,
+                    normalized_asset_key=excluded.normalized_asset_key,
+                    asset_resolution_status=excluded.asset_resolution_status,
+                    message_resolution_status=excluded.message_resolution_status,
+                    resolver_version=excluded.resolver_version,
+                    evidence_json=excluded.evidence_json,
+                    created_at=excluded.created_at""",
+                (
+                    new_id(), workspace_id, source_artifact_id, reference["reference_key"],
+                    reference["reference_type"], reference.get("asset_id"),
+                    reference.get("metadata_id"), reference.get("conversation_id"),
+                    reference.get("message_id"), reference.get("provider_conversation_id"),
+                    reference.get("provider_message_id"), reference.get("archive_entry_path"),
+                    reference.get("raw_reference", ""), reference.get("normalized_asset_key"),
+                    reference["asset_resolution_status"], reference["message_resolution_status"],
+                    resolver_version, json_compact(reference.get("evidence", {})), now,
+                ),
+            )
+
+        counts = connection.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN reference_type='message_pointer' THEN 1 ELSE 0 END) AS message_pointers,
+                      SUM(CASE WHEN reference_type='library_origin' THEN 1 ELSE 0 END) AS library_origins,
+                      SUM(CASE WHEN asset_resolution_status='resolved' THEN 1 ELSE 0 END) AS assets_resolved,
+                      SUM(CASE WHEN asset_resolution_status='asset_not_found' THEN 1 ELSE 0 END) AS assets_not_found,
+                      SUM(CASE WHEN asset_resolution_status='asset_ambiguous' THEN 1 ELSE 0 END) AS assets_ambiguous,
+                      SUM(CASE WHEN message_resolution_status='resolved' THEN 1 ELSE 0 END) AS messages_resolved,
+                      SUM(CASE WHEN message_resolution_status='conversation_only' THEN 1 ELSE 0 END) AS conversations_only,
+                      SUM(CASE WHEN message_resolution_status='conversation_not_found' THEN 1 ELSE 0 END) AS conversations_not_found,
+                      SUM(CASE WHEN message_resolution_status='conversation_ambiguous' THEN 1 ELSE 0 END) AS conversations_ambiguous,
+                      SUM(CASE WHEN message_resolution_status='message_not_found' THEN 1 ELSE 0 END) AS messages_not_found,
+                      SUM(CASE WHEN message_resolution_status='message_ambiguous' THEN 1 ELSE 0 END) AS messages_ambiguous
+               FROM attachment_references WHERE source_artifact_id=?""",
+            (source_artifact_id,),
+        ).fetchone()
+        result = {key: int(counts[key] or 0) for key in counts.keys()}
+
+        source_metadata = json.loads(source["metadata_json"])
+        source_metadata["attachment_relationships"] = {
+            "resolver_version": resolver_version,
+            **result,
+            "resolved_at": now,
+        }
+        connection.execute(
+            """UPDATE source_artifacts SET metadata_json=?
+               WHERE id=? AND workspace_id=?""",
+            (json_compact(source_metadata), source_artifact_id, workspace_id),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.attachment_relationships_resolved',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, source_artifact_id,
+                json_compact({"resolver_version": resolver_version, **result}),
+                now,
+            ),
+        )
+        return result
+
+
+def get_chatgpt_attachment_extraction_inputs(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    extractor_name: str,
+    extractor_version: str,
+) -> dict[str, Any]:
+    """Load catalog assets, possible file types, prior links and reusable extractions."""
+    with closing(database.connect()) as connection:
+        source_row = connection.execute(
+            """SELECT id,provider,source_type,storage_relpath,sha256,parse_status,metadata_json
+               FROM source_artifacts WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source_row:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        source = dict(source_row)
+        source["metadata"] = json.loads(source.pop("metadata_json"))
+        if source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment extraction requires a ChatGPT archive source")
+        if source["parse_status"] not in {"complete", "partial"}:
+            raise ValueError("The source conversation import must complete before extraction")
+        if not source["metadata"].get("attachment_catalog"):
+            raise ValueError("The attachment catalog is missing; catalogue attachments first")
+
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage is not currently permitted for this ChatGPT source")
+
+        assets = connection.execute(
+            """SELECT id,archive_path,asset_key,original_name,extension,byte_size,sha256,zip_crc32
+               FROM attachment_assets
+               WHERE workspace_id=? AND source_artifact_id=?
+               ORDER BY archive_path""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        metadata_rows = connection.execute(
+            """SELECT asset_id,file_extension FROM attachment_metadata
+               WHERE workspace_id=? AND source_artifact_id=? AND asset_id IS NOT NULL""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+
+        asset_ids = [str(row["id"]) for row in assets]
+        if asset_ids:
+            placeholders = ",".join("?" for _ in asset_ids)
+            existing_rows = connection.execute(
+                f"""SELECT link.asset_id,link.extraction_id,ex.extraction_status,
+                           ex.effective_extension,ex.character_count,ex.is_truncated
+                    FROM attachment_asset_extractions link
+                    JOIN attachment_extractions ex ON ex.id=link.extraction_id
+                    WHERE link.source_artifact_id=? AND link.extractor_version=?
+                      AND link.asset_id IN ({placeholders})""",
+                (source_artifact_id, extractor_version, *asset_ids),
+            ).fetchall()
+            hashes = list({str(row["sha256"]) for row in assets})
+            hash_placeholders = ",".join("?" for _ in hashes)
+            cache_rows = connection.execute(
+                f"""SELECT id,sha256,effective_extension,extraction_status,
+                           character_count,is_truncated
+                    FROM attachment_extractions
+                    WHERE workspace_id=? AND extractor_name=? AND extractor_version=?
+                      AND sha256 IN ({hash_placeholders})""",
+                (workspace_id, extractor_name, extractor_version, *hashes),
+            ).fetchall() if hashes else []
+        else:
+            existing_rows = []
+            cache_rows = []
+
+        return {
+            "source": source,
+            "assets": [dict(row) for row in assets],
+            "metadata_extensions": [
+                {"asset_id": str(row["asset_id"]), "file_extension": row["file_extension"]}
+                for row in metadata_rows
+            ],
+            "existing_links": [dict(row) for row in existing_rows],
+            "cached_extractions": [dict(row) for row in cache_rows],
+        }
+
+
+def persist_chatgpt_attachment_extraction(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    asset_id: str,
+    sha256: str,
+    effective_extension: str,
+    extractor_name: str,
+    extractor_version: str,
+    extraction_status: str,
+    extracted_text: str,
+    text_sha256: str | None,
+    character_count: int,
+    is_truncated: bool,
+    error_code: str | None,
+    metadata: dict[str, Any],
+) -> dict[str, Any]:
+    """Save or reuse one content extraction, then link it to the physical source asset."""
+    now = utc_now()
+    with database.transaction() as connection:
+        asset = connection.execute(
+            """SELECT id,sha256 FROM attachment_assets
+               WHERE id=? AND workspace_id=? AND source_artifact_id=?""",
+            (asset_id, workspace_id, source_artifact_id),
+        ).fetchone()
+        if not asset:
+            raise LookupError("Attachment asset was not found in the selected source")
+        if str(asset["sha256"]) != sha256:
+            raise ValueError("Attachment SHA-256 does not match its catalog record")
+        source = connection.execute(
+            """SELECT provider,source_type FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source or source["provider"] != "chatgpt" or source["source_type"] != "archive":
+            raise ValueError("Attachment extraction requires a ChatGPT archive source")
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage permission was revoked during attachment extraction")
+
+        extraction = connection.execute(
+            """SELECT id FROM attachment_extractions
+               WHERE workspace_id=? AND sha256=? AND effective_extension=?
+                 AND extractor_name=? AND extractor_version=?""",
+            (workspace_id, sha256, effective_extension, extractor_name, extractor_version),
+        ).fetchone()
+        reused = extraction is not None
+        if reused:
+            extraction_id = str(extraction["id"])
+        else:
+            extraction_id = new_id()
+            connection.execute(
+                """INSERT INTO attachment_extractions(
+                    id,workspace_id,sha256,effective_extension,extractor_name,extractor_version,
+                    extraction_status,extracted_text,text_sha256,character_count,is_truncated,
+                    error_code,metadata_json,extracted_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    extraction_id, workspace_id, sha256, effective_extension, extractor_name,
+                    extractor_version, extraction_status, extracted_text, text_sha256,
+                    character_count, int(is_truncated), error_code,
+                    json_compact(metadata), now,
+                ),
+            )
+
+        connection.execute(
+            """INSERT INTO attachment_asset_extractions(
+                id,workspace_id,source_artifact_id,asset_id,extraction_id,
+                extractor_version,effective_extension,linked_at
+            ) VALUES (?,?,?,?,?,?,?,?)
+            ON CONFLICT(source_artifact_id,asset_id,extractor_version) DO UPDATE SET
+                extraction_id=excluded.extraction_id,
+                effective_extension=excluded.effective_extension,
+                linked_at=excluded.linked_at""",
+            (
+                new_id(), workspace_id, source_artifact_id, asset_id, extraction_id,
+                extractor_version, effective_extension, now,
+            ),
+        )
+        return {"extraction_id": extraction_id, "reused": reused}
+
+
+def finalize_chatgpt_attachment_extraction(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    extractor_name: str,
+    extractor_version: str,
+) -> dict[str, int]:
+    """Record the current extraction-version summary after all assets have a result."""
+    now = utc_now()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=? AND provider='chatgpt' AND source_type='archive'""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("ChatGPT source artifact was not found in this workspace")
+        policy = connection.execute(
+            """SELECT allow_store FROM provider_policies
+               WHERE workspace_id=? AND provider='chatgpt' AND product='consumer_chat'""",
+            (workspace_id,),
+        ).fetchone()
+        if not policy or not bool(policy["allow_store"]):
+            raise PermissionError("Local storage permission was revoked before extraction finalization")
+        rows = connection.execute(
+            """SELECT ex.extraction_status,COUNT(*) AS asset_count,
+                      COUNT(DISTINCT ex.id) AS distinct_extractions
+               FROM attachment_asset_extractions link
+               JOIN attachment_extractions ex ON ex.id=link.extraction_id
+               WHERE link.source_artifact_id=? AND link.extractor_version=?
+               GROUP BY ex.extraction_status""",
+            (source_artifact_id, extractor_version),
+        ).fetchall()
+        counts: dict[str, int] = {
+            "asset_count": 0,
+            "distinct_extractions": 0,
+            "extracted": 0,
+            "truncated": 0,
+            "empty": 0,
+            "unsupported_type": 0,
+            "ambiguous_type": 0,
+            "too_large": 0,
+            "too_many_pages": 0,
+            "encrypted": 0,
+            "unsupported_encoding": 0,
+            "parser_unavailable": 0,
+            "corrupt": 0,
+            "failed": 0,
+        }
+        for row in rows:
+            status = str(row["extraction_status"])
+            counts["asset_count"] += int(row["asset_count"])
+            counts[status] = int(row["asset_count"])
+
+        distinct_row = connection.execute(
+            """SELECT COUNT(DISTINCT ex.id) AS count
+               FROM attachment_asset_extractions link
+               JOIN attachment_extractions ex ON ex.id=link.extraction_id
+               WHERE link.source_artifact_id=? AND link.extractor_version=?""",
+            (source_artifact_id, extractor_version),
+        ).fetchone()
+        counts["distinct_extractions"] = int(distinct_row["count"] or 0)
+
+        metadata = json.loads(source["metadata_json"])
+        metadata["attachment_extraction"] = {
+            "extractor_name": extractor_name,
+            "extractor_version": extractor_version,
+            **counts,
+            "completed_at": now,
+        }
+        connection.execute(
+            """UPDATE source_artifacts SET metadata_json=?
+               WHERE id=? AND workspace_id=?""",
+            (json_compact(metadata), source_artifact_id, workspace_id),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','archive_import.attachment_text_extracted',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(), workspace_id, source_artifact_id,
+                json_compact({
+                    "extractor_name": extractor_name,
+                    "extractor_version": extractor_version,
+                    **counts,
+                }),
+                now,
+            ),
+        )
+        return counts
+
+
+def search_attachments(
+    database: Database,
+    workspace_id: str,
+    query: str,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """Search extracted attachment text only when attachment indexing is permitted."""
+    import re
+
+    terms = re.findall(r"[\w-]{2,80}", query, flags=re.UNICODE)[:12]
+    if not terms:
+        return []
+    fts_query = " AND ".join(f'"{term.replace(chr(34), "")}"' for term in terms)
+    with closing(database.connect()) as connection:
+        rows = connection.execute(
+            """SELECT a.id AS asset_id,a.source_artifact_id,
+                      s.original_filename AS source_filename,
+                      attachments_fts.original_name AS file_name,
+                      attachments_fts.extension AS file_extension,
+                      a.archive_path,a.byte_size,
+                      substr(attachments_fts.content_text,1,360) AS excerpt,
+                      bm25(attachments_fts) AS rank
+               FROM attachments_fts
+               JOIN attachment_assets a ON a.id=attachments_fts.asset_id
+               JOIN source_artifacts s ON s.id=a.source_artifact_id
+               JOIN provider_policies p
+                 ON p.workspace_id=s.workspace_id AND p.provider=s.provider
+               WHERE attachments_fts MATCH ?
+                 AND s.workspace_id=?
+                 AND s.provider='chatgpt'
+                 AND s.retention_state!='deleted'
+                 AND p.product='consumer_chat'
+                 AND p.allow_attachment_index=1
+               ORDER BY rank LIMIT ?""",
+            (fts_query, workspace_id, limit),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_attachment_detail(
+    database: Database,
+    workspace_id: str,
+    asset_id: str,
+) -> dict[str, Any] | None:
+    """Return one attachment's source, extraction and relationship provenance."""
+    with closing(database.connect()) as connection:
+        asset_row = connection.execute(
+            """SELECT a.id AS asset_id,a.source_artifact_id,a.archive_path,a.asset_key,
+                      a.original_name,a.extension,a.byte_size,a.sha256,a.zip_crc32,
+                      a.catalog_version,a.catalogued_at,
+                      s.original_filename AS source_filename,s.imported_at AS source_imported_at,
+                      s.parse_status AS source_parse_status,s.retention_state
+               FROM attachment_assets a
+               JOIN source_artifacts s ON s.id=a.source_artifact_id
+               WHERE a.id=? AND a.workspace_id=? AND s.workspace_id=?
+                 AND s.retention_state!='deleted'""",
+            (asset_id, workspace_id, workspace_id),
+        ).fetchone()
+        if not asset_row:
+            return None
+        asset = dict(asset_row)
+
+        metadata_rows = connection.execute(
+            """SELECT id,record_index,provider_file_id,file_name,file_extension,
+                      origination_thread_id,origination_message_id,library_artifact_type,
+                      content_backing_kind,is_visible,asset_match_status,metadata_json
+               FROM attachment_metadata
+               WHERE asset_id=? AND workspace_id=?
+               ORDER BY record_index""",
+            (asset_id, workspace_id),
+        ).fetchall()
+        library_records = []
+        for row in metadata_rows:
+            item = dict(row)
+            item["metadata"] = json.loads(item.pop("metadata_json"))
+            library_records.append(item)
+
+        reference_rows = connection.execute(
+            """SELECT r.id,r.reference_type,r.raw_reference,r.normalized_asset_key,
+                      r.archive_entry_path,r.asset_resolution_status,r.message_resolution_status,
+                      r.provider_conversation_id,r.provider_message_id,r.conversation_id,
+                      r.message_id,r.evidence_json,
+                      c.title AS conversation_title,
+                      m.role AS message_role,m.sequence_no AS message_sequence_no,
+                      m.created_at AS message_created_at,
+                      substr(m.content_text,1,600) AS message_excerpt
+               FROM attachment_references r
+               LEFT JOIN conversations c
+                 ON c.id=r.conversation_id AND c.workspace_id=r.workspace_id
+               LEFT JOIN messages m
+                 ON m.id=r.message_id AND m.conversation_id=c.id
+               WHERE r.asset_id=? AND r.workspace_id=? AND r.source_artifact_id=?
+               ORDER BY r.reference_type,r.created_at,r.id""",
+            (asset_id, workspace_id, asset["source_artifact_id"]),
+        ).fetchall()
+        references = []
+        for row in reference_rows:
+            item = dict(row)
+            item["evidence"] = json.loads(item.pop("evidence_json"))
+            references.append(item)
+
+        extraction_row = connection.execute(
+            """SELECT e.id AS extraction_id,e.extraction_status,e.effective_extension,
+                      e.extractor_name,e.extractor_version,e.extracted_text,e.text_sha256,
+                      e.character_count,e.is_truncated,e.error_code,e.metadata_json,e.extracted_at,
+                      l.linked_at
+               FROM attachment_asset_extractions l
+               JOIN attachment_extractions e ON e.id=l.extraction_id
+               WHERE l.asset_id=? AND l.source_artifact_id=? AND l.workspace_id=?
+               ORDER BY l.linked_at DESC,l.extractor_version DESC
+               LIMIT 1""",
+            (asset_id, asset["source_artifact_id"], workspace_id),
+        ).fetchone()
+        extraction = None
+        if extraction_row:
+            extraction = dict(extraction_row)
+            extraction["metadata"] = json.loads(extraction.pop("metadata_json"))
+
+        indexed = connection.execute(
+            "SELECT 1 FROM attachments_fts WHERE asset_id=? LIMIT 1",
+            (asset_id,),
+        ).fetchone() is not None
+
+        return {
+            "asset": asset,
+            "library_records": library_records,
+            "references": references,
+            "extraction": extraction,
+            "is_indexed": indexed,
+        }
