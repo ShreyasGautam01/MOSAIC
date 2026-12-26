@@ -711,3 +711,131 @@ def test_attachment_index_permission_is_independent_in_settings_api(client):
         if row["provider"] == "chatgpt"
     )
     assert preserved["allow_attachment_index"] == 1
+
+
+def test_episode_analysis_preview_is_source_validated_and_not_persisted(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import (
+        EpisodeAnalysisSubmission,
+        InteractionObservation,
+        SemanticAssertion,
+        EvidenceReference,
+    )
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    report = client.get(f"/api/v1/conversations/{conversation_id}/report").json()
+    episode = report["episodes"][0]
+    messages = {message["id"]: message for message in conversation["messages"]}
+    user_message_id = next(
+        message_id for message_id in episode["message_ids"]
+        if messages[message_id]["role"] == "user"
+    )
+    assistant_message_id = next(
+        message_id for message_id in episode["message_ids"]
+        if messages[message_id]["role"] == "assistant"
+    )
+
+    async def fake_analyse(settings, prompt):
+        assert user_message_id in prompt
+        assert assistant_message_id in prompt
+        return EpisodeAnalysisSubmission(
+            episode_summary="The episode discusses SQLite indexing.",
+            intent_summary="The user asks for practical guidance.",
+            interaction_observations=[InteractionObservation(
+                event_type="question",
+                actor_role="user",
+                summary="The user asks how to index a SQLite table.",
+                question_category="procedural",
+                interpretation_class="explicit",
+                source_message_ids=[user_message_id],
+            )],
+            assertions=[SemanticAssertion(
+                assertion_text="The assistant recommends inspecting the query plan.",
+                speaker_role="assistant",
+                speech_act="proposed",
+                evidence=[EvidenceReference(
+                    source_type="message",
+                    message_id=assistant_message_id,
+                    stance="supports",
+                )],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis-preview"
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["preview_only"] is True
+    assert result["analysis"]["episode_summary"]
+    assert result["analysis"]["interaction_observations"][0]["actor_role"] == "user"
+    assert "not persisted" in result["notice"]
+    assert client.get("/api/v1/knowledge").json() == []
+
+
+def test_episode_analysis_preview_rejects_speaker_role_spoofing(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, InteractionObservation
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    report = client.get(f"/api/v1/conversations/{conversation_id}/report").json()
+    episode = report["episodes"][0]
+    user_message_id = next(
+        message["id"] for message in conversation["messages"]
+        if message["id"] in episode["message_ids"] and message["role"] == "user"
+    )
+
+    async def fake_analyse(settings, prompt):
+        return EpisodeAnalysisSubmission(
+            episode_summary="A fabricated attribution.",
+            interaction_observations=[InteractionObservation(
+                event_type="question",
+                actor_role="assistant",
+                summary="The assistant asked a question.",
+                question_category="conceptual",
+                source_message_ids=[user_message_id],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis-preview"
+    )
+    assert response.status_code == 422
+    assert "actor role" in response.json()["detail"].lower()
+
+
+def test_episode_analysis_preview_requires_derivation_permission(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    updated = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": True,
+            "allow_attachment_index": False,
+            "allow_derive": False,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert updated.status_code == 200
+
+    def unexpected_call(*args, **kwargs):
+        raise AssertionError("The local model must not be called without derivation permission")
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", unexpected_call)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis-preview"
+    )
+    assert response.status_code == 403
+    assert "semantic analysis is disabled" in response.json()["detail"].lower()

@@ -42,7 +42,13 @@ from mosaic.schemas import (
     ProviderPolicyReviewRequest,
 )
 from mosaic.semantic.assisted import build_analysis_prompt
-from mosaic.semantic.ollama import LocalModelUnavailable, analyse_with_ollama
+from mosaic.semantic.contracts import validate_episode_evidence
+from mosaic.semantic.episode_analysis import build_episode_analysis_prompt
+from mosaic.semantic.ollama import (
+    LocalModelUnavailable,
+    analyse_episode_with_ollama,
+    analyse_with_ollama,
+)
 from mosaic.semantic.segmentation import segment_messages
 from mosaic.services.coordination import (
     CoordinationRejected,
@@ -275,6 +281,66 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             "episodes": segment_messages(result["messages"]),
             "semantic_analysis": "not_run",
             "note": "Episode boundaries are deterministic. No LLM-generated summary is implied.",
+        }
+
+    @app.post("/api/v1/conversations/{conversation_id}/episodes/{episode_no}/analysis-preview")
+    async def episode_analysis_preview(conversation_id: str, episode_no: int) -> dict[str, Any]:
+        conversation = get_conversation(database, conversation_id)
+        if not conversation or conversation["workspace_id"] != workspace_id():
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if episode_no < 1:
+            raise HTTPException(status_code=400, detail="episode_no must be positive")
+
+        flags = get_policy_flags(database, workspace_id(), conversation["provider"])
+        if not flags["allow_derive"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Semantic analysis is disabled for this source provider",
+            )
+
+        episodes = segment_messages(conversation["messages"])
+        if episode_no > len(episodes):
+            raise HTTPException(status_code=404, detail="Episode not found")
+        episode = episodes[episode_no - 1]
+        include_strategies = bool(flags["allow_strategy_analysis"])
+
+        try:
+            prompt, redaction_report = build_episode_analysis_prompt(
+                conversation, episode, include_strategies=include_strategies
+            )
+            analysis = await analyse_episode_with_ollama(settings, prompt)
+            episode_message_ids = set(episode["message_ids"])
+            episode_messages = [
+                message for message in conversation["messages"]
+                if message["id"] in episode_message_ids
+            ]
+            message_contents = {
+                message["id"]: message["content_text"] for message in episode_messages
+            }
+            message_roles = {
+                message["id"]: message["role"] for message in episode_messages
+            }
+            validate_episode_evidence(analysis, message_contents, message_roles)
+            if not include_strategies and analysis.reasoning_observations:
+                raise ValueError(
+                    "Local model returned reasoning observations while strategy analysis is disabled"
+                )
+        except LocalModelUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "conversation_id": conversation_id,
+            "episode_no": episode_no,
+            "analysis_provider": "local",
+            "preview_only": True,
+            "analysis": analysis.model_dump(mode="json"),
+            "redaction_report": redaction_report,
+            "notice": (
+                "This analysis preview passed schema and source validation but is not persisted. "
+                "Versioned semantic persistence is a separate implementation step."
+            ),
         }
 
     @app.get("/api/v1/search")
