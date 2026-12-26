@@ -14,6 +14,7 @@ from mosaic.evaluation.annotations import (
 )
 from mosaic.evaluation.contracts import (
     CaseAnnotation,
+    EvaluationCaseSelection,
     EvaluationDataset,
     ReferenceEvidence,
     ReferenceRecord,
@@ -171,20 +172,20 @@ def test_selection_manifest_rejects_duplicate_case_ids() -> None:
             dataset_id="semantic-pilot",
             dataset_version="1.0.0",
             cases=[
-                {
-                    "case_id": "case-1",
-                    "conversation_id": "conversation-1",
-                    "episode_no": 1,
-                    "split": "development",
-                    "pilot_category": "debugging",
-                },
-                {
-                    "case_id": "case-1",
-                    "conversation_id": "conversation-2",
-                    "episode_no": 1,
-                    "split": "development",
-                    "pilot_category": "research",
-                },
+                EvaluationCaseSelection(
+                    case_id="case-1",
+                    conversation_id="conversation-1",
+                    episode_no=1,
+                    split="development",
+                    pilot_category="debugging",
+                ),
+                EvaluationCaseSelection(
+                    case_id="case-1",
+                    conversation_id="conversation-2",
+                    episode_no=1,
+                    split="development",
+                    pilot_category="research",
+                ),
             ],
         )
 
@@ -197,20 +198,20 @@ def test_selection_manifest_rejects_conversation_split_leakage() -> None:
             dataset_id="semantic-pilot",
             dataset_version="1.0.0",
             cases=[
-                {
-                    "case_id": "case-dev",
-                    "conversation_id": "conversation-1",
-                    "episode_no": 1,
-                    "split": "development",
-                    "pilot_category": "debugging",
-                },
-                {
-                    "case_id": "case-holdout",
-                    "conversation_id": "conversation-1",
-                    "episode_no": 2,
-                    "split": "holdout",
-                    "pilot_category": "debugging",
-                },
+                EvaluationCaseSelection(
+                    case_id="case-dev",
+                    conversation_id="conversation-1",
+                    episode_no=1,
+                    split="development",
+                    pilot_category="debugging",
+                ),
+                EvaluationCaseSelection(
+                    case_id="case-holdout",
+                    conversation_id="conversation-1",
+                    episode_no=2,
+                    split="holdout",
+                    pilot_category="debugging",
+                ),
             ],
         )
 
