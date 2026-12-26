@@ -39,6 +39,7 @@ def _record(**overrides: object) -> ReferenceRecord:
         "content": "Inspect the query plan before adding an index.",
         "interpretation_class": "explicit",
         "speaker_role": "assistant",
+        "labels": {"speech_act": "proposed"},
         "evidence": [
             {
                 "source_type": "message",
