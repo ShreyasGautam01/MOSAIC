@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mosaic.schemas import Role
+from mosaic.semantic.contracts import EvidenceReference
 
 DatasetSplit = Literal["development", "holdout"]
 ReviewStatus = Literal["draft", "reviewed", "adjudicated"]
@@ -76,7 +77,7 @@ class ReferenceRecord(EvaluationContract):
     content: str = Field(min_length=1, max_length=8_000)
     interpretation_class: InterpretationClass
     speaker_role: Role | None = None
-    semantic_label: str | None = Field(default=None, min_length=1, max_length=120)
+    labels: dict[str, str] = Field(default_factory=dict, max_length=20)
     decision_state: DecisionState | None = None
     importance: RecordImportance = "important"
     evidence: list[ReferenceEvidence] = Field(min_length=1, max_length=20)
@@ -94,6 +95,8 @@ class ReferenceRecord(EvaluationContract):
                 f"{self.record_type} reference records require speaker_role; use 'unknown' "
                 "when the source does not establish attribution"
             )
+        if any(not key.strip() or not value.strip() for key, value in self.labels.items()):
+            raise ValueError("Reference record label keys and values cannot be blank")
         if self.record_type == "decision" and self.decision_state is None:
             raise ValueError("Decision reference records require decision_state")
         if self.record_type != "decision" and self.decision_state is not None:
@@ -142,12 +145,87 @@ class CaseAnnotation(EvaluationContract):
         return self
 
 
+class PredictionRecord(EvaluationContract):
+    """One normalized semantic output record with a stable ID within a prediction."""
+
+    prediction_id: str = Field(min_length=1, max_length=128)
+    record_type: ReferenceRecordType
+    content: str = Field(min_length=1, max_length=8_000)
+    interpretation_class: InterpretationClass
+    speaker_role: Role | None = None
+    labels: dict[str, str] = Field(default_factory=dict, max_length=20)
+    evidence: list[EvidenceReference] = Field(default_factory=list, max_length=20)
+    quoted_span: str | None = Field(default=None, min_length=1, max_length=4_000)
+
+    @model_validator(mode="after")
+    def validate_prediction_labels(self) -> PredictionRecord:
+        if any(not key.strip() or not value.strip() for key, value in self.labels.items()):
+            raise ValueError("Prediction record label keys and values cannot be blank")
+        return self
+
+
+class PredictionCase(EvaluationContract):
+    """Saved semantic output normalized for one annotated episode."""
+
+    case_id: str = Field(min_length=1, max_length=128)
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    semantic_run_id: str = Field(min_length=1, max_length=128)
+    output_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    schema_version: str = Field(min_length=1, max_length=32)
+    prompt_version: str = Field(min_length=1, max_length=64)
+    segmentation_version: str = Field(min_length=1, max_length=64)
+    model_label: str = Field(min_length=1, max_length=120)
+    model_version: str = Field(default="unknown", max_length=120)
+    records: list[PredictionRecord] = Field(default_factory=list, max_length=1_000)
+
+    @model_validator(mode="after")
+    def validate_prediction_ids(self) -> PredictionCase:
+        identifiers = [record.prediction_id for record in self.records]
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError("prediction_id values must be unique within a prediction")
+        return self
+
+
+class RecordMatch(EvaluationContract):
+    """A human-adjudicated semantic-equivalence link between one reference and prediction."""
+
+    reference_record_id: str = Field(min_length=1, max_length=128)
+    prediction_id: str = Field(min_length=1, max_length=128)
+
+
+class CaseAdjudication(EvaluationContract):
+    """Exhaustive human review of record equivalence for one episode and saved run."""
+
+    case_id: str = Field(min_length=1, max_length=128)
+    semantic_run_id: str = Field(min_length=1, max_length=128)
+    review_protocol_version: str = Field(min_length=1, max_length=32)
+    reviewer_ids: list[str] = Field(min_length=2, max_length=5)
+    review_complete: bool
+    matches: list[RecordMatch] = Field(default_factory=list, max_length=1_000)
+
+    @model_validator(mode="after")
+    def validate_adjudication_state(self) -> CaseAdjudication:
+        if len(self.reviewer_ids) != len(set(self.reviewer_ids)):
+            raise ValueError("adjudication reviewer_ids must be unique")
+        if any(not reviewer_id.strip() for reviewer_id in self.reviewer_ids):
+            raise ValueError("adjudication reviewer_ids cannot be blank")
+        if not self.review_complete:
+            raise ValueError("Record matching must be marked complete before scoring")
+        reference_ids = [match.reference_record_id for match in self.matches]
+        prediction_ids = [match.prediction_id for match in self.matches]
+        if len(reference_ids) != len(set(reference_ids)):
+            raise ValueError("A reference record cannot be matched more than once")
+        if len(prediction_ids) != len(set(prediction_ids)):
+            raise ValueError("A prediction cannot be matched more than once")
+        return self
+
+
 class EvaluationDataset(EvaluationContract):
     """A conversation-split, versioned set of human-reviewed reference cases."""
 
     dataset_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     dataset_version: str = Field(min_length=1, max_length=32)
-    annotation_schema_version: Literal["1.0"] = "1.0"
+    annotation_schema_version: Literal["1.1"] = "1.1"
     created_at: datetime
     cases: list[CaseAnnotation] = Field(min_length=1, max_length=5_000)
 
