@@ -700,3 +700,44 @@ def test_dataset_report_rejects_prediction_from_another_split() -> None:
             split="development",
             message_text_by_case={"case-development": MESSAGE_TEXT},
         )
+
+
+
+def test_invalid_knowledge_quote_does_not_reduce_locator_validity() -> None:
+    reference = _reference_case([
+        ReferenceRecord(
+            record_id="ref-knowledge",
+            record_type="knowledge_item",
+            content="Inspect a SQLite query plan before adding an index.",
+            interpretation_class="inferred",
+            labels={"kind": "procedure", "scope": "general"},
+            evidence=[ReferenceEvidence(
+                source_type="message",
+                message_id="m-assistant",
+                exact_span="Inspect the query plan before adding an index.",
+            )],
+        )
+    ])
+    prediction = _prediction_case([
+        _prediction_record(
+            "knowledge_item:0001",
+            "knowledge_item",
+            "Inspect a SQLite query plan before adding an index.",
+            interpretation_class="inferred",
+            labels={"kind": "procedure", "scope": "general"},
+            evidence=[EvidenceReference(
+                source_type="message",
+                message_id="m-assistant",
+            )],
+            quoted_span="This quotation was not present in the source.",
+        )
+    ])
+    result = evaluate_case(
+        reference,
+        prediction,
+        _adjudication([("ref-knowledge", "knowledge_item:0001")]),
+        message_text_by_id=MESSAGE_TEXT,
+    )
+
+    assert result.evidence_validity.rate == 1.0
+    assert result.exact_span_validity.rate == 0.0
