@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 
 from pydantic import Field
@@ -13,6 +13,7 @@ from mosaic.evaluation.contracts import (
     CaseAdjudication,
     CaseAnnotation,
     DatasetSplit,
+    PilotCategory,
     EvaluationContract,
     EvaluationDataset,
     PredictionCase,
@@ -50,6 +51,7 @@ class CaseEvaluation(EvaluationContract):
 
     case_id: str
     semantic_run_id: str
+    pilot_category: PilotCategory
     reference_record_count: int
     predicted_record_count: int
     record_type_scores: dict[str, PrecisionRecallF1]
@@ -73,6 +75,7 @@ class EvaluationReport(EvaluationContract):
     dataset_id: str
     dataset_version: str
     split: DatasetSplit
+    pilot_category_scores: dict[str, PrecisionRecallF1]
     case_count: int
     reference_record_count: int
     predicted_record_count: int
@@ -304,6 +307,7 @@ def evaluate_case(
     return CaseEvaluation(
         case_id=reference_case.case_id,
         semantic_run_id=prediction_case.semantic_run_id,
+        pilot_category=reference_case.pilot_category,
         reference_record_count=len(reference_case.records),
         predicted_record_count=len(prediction_case.records),
         record_type_scores=record_type_scores,
@@ -419,6 +423,13 @@ def evaluate_dataset(
         for name in all_type_names
     }
     overall = _aggregate_prf([score.overall for score in case_scores])
+    category_groups: dict[PilotCategory, list[PrecisionRecallF1]] = defaultdict(list)
+    for score in case_scores:
+        category_groups[score.pilot_category].append(score.overall)
+    pilot_category_scores = {
+        category: _aggregate_prf(scores)
+        for category, scores in sorted(category_groups.items())
+    }
     active_f1 = [
         metric.f1 for metric in type_scores.values()
         if metric.true_positive + metric.false_positive + metric.false_negative > 0
@@ -442,12 +453,27 @@ def evaluate_dataset(
         score.exact_span_validity for score in case_scores
     ])
 
+    annotation_hashes = sorted(
+        (
+            case.case_id,
+            hashlib.sha256(
+                json.dumps(
+                    case.model_dump(mode="json"),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest(),
+        )
+        for case in selected_cases
+    )
     identity = {
         "evaluator_version": EVALUATOR_VERSION,
         "dataset_id": dataset.dataset_id,
         "dataset_version": dataset.dataset_version,
         "annotation_schema_version": dataset.annotation_schema_version,
         "split": split,
+        "annotation_hashes": annotation_hashes,
         "predictions": sorted(
             (
                 item.case_id,
@@ -487,6 +513,9 @@ def evaluate_dataset(
         dataset_id=dataset.dataset_id,
         dataset_version=dataset.dataset_version,
         split=split,
+        pilot_category_scores={
+            str(category): score for category, score in pilot_category_scores.items()
+        },
         case_count=len(case_scores),
         reference_record_count=sum(score.reference_record_count for score in case_scores),
         predicted_record_count=sum(score.predicted_record_count for score in case_scores),
