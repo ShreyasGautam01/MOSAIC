@@ -1,7 +1,7 @@
 # Semantic evaluation pilot and harness
 
-**Status:** EV-01–EV-04 implemented; EV-05 human-reviewed pilot is next  
-**Specification version:** 1.2  
+**Status:** EV-01–EV-04 implemented; EV-05 local pilot-preparation CLI implemented; human annotation pilot remains pending  
+**Specification version:** 1.3  
 **Scope:** Evaluation of source-grounded episode-level semantic interpretation before cross-conversation synthesis  
 **Parent capability:** SI-01–SI-05 semantic analysis  
 **Data policy:** Private annotations and real transcripts remain local and untracked
@@ -47,7 +47,7 @@ Operational properties such as resumability, idempotency, and permission enforce
 ## 3. Evaluation invariants
 
 1. Every reference case identifies one canonical conversation and one deterministic episode.
-2. Each case records a SHA-256 fingerprint of its source artifact and a versioned annotation schema (currently 1.1, including dimension-specific labels).
+2. Each case records a SHA-256 fingerprint of its source artifact and a versioned annotation schema (currently 1.2, including dimension-specific labels and one of six pilot categories).
 3. Every reference record has at least one evidence locator.
 4. Message evidence must resolve within the selected episode; attachment evidence must resolve to an extraction linked to a message in that episode.
 5. Exact evidence spans must be present verbatim in the referenced source text. Any normalization policy must be explicit and tested; the initial implementation uses strict substring matching.
@@ -113,7 +113,7 @@ Each reference record contains:
 - importance: critical, important, or supplementary;
 - one or more typed source evidence locators.
 
-A case contains a local conversation ID, episode number, source SHA-256, dataset split, reviewer IDs and review state. Annotation metadata must not contain raw conversation text unless that text is itself a required evidence excerpt. Keep the dataset private.
+A case contains a local conversation ID, episode number, exact episode message IDs, source SHA-256, dataset split, pilot category, reviewer IDs and review state. Annotation metadata must not contain raw conversation text unless that text is itself a required evidence excerpt. Keep the dataset private.
 
 ## 6. Dataset and split rules
 
@@ -294,3 +294,96 @@ The saved-run adapter is a read-only boundary between the local semantic databas
 - Integration tests compare counts for semantic runs, semantic observations, semantic evidence, knowledge items, audit events and processing jobs before and after evaluation.
 
 EV-04 passed its source-integrity, permission-revocation and no-mutation integration tests on Python 3.11, 3.12 and 3.13. GitHub Actions run [51995384007](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51995384007) reported 188 passing backend tests per version, with focused mypy, Ruff, compilation, and frontend typecheck/build all green. A CLI and persisted report history are intentionally separate work.
+
+
+## 15. EV-05 local pilot preparation and CLI
+
+EV-05 has two stages: safe local preparation and the human annotation/evaluation pilot. The CLI and scaffold generator are implemented. The 24-conversation annotation pilot has not yet been performed.
+
+### 15.1 Pilot categories
+
+Every selected case must be assigned exactly one category:
+
+- technical_problem_solving
+- conceptual_learning
+- research
+- debugging
+- planning
+- everyday_conversation
+
+Evaluation reports include record-level metrics by category. A category score must be accompanied by its case count and record denominators. Small categories are diagnostic, not statistically conclusive.
+
+### 15.2 Local CLI
+
+Install the editable project with development dependencies:
+
+    pip install -e ".[dev,attachments]"
+
+List existing local workspaces without creating a workspace or changing the database:
+
+    mosaic-eval-semantic workspaces --database .\data\mosaic.sqlite3
+
+Create a selection manifest under the ignored local data directory. Do not put conversation text in this file. A selection record contains a case ID, conversation ID, episode number, split and pilot category.
+
+    {
+      "dataset_id": "semantic-pilot",
+      "dataset_version": "1.0.0",
+      "cases": [
+        {
+          "case_id": "technical-01",
+          "conversation_id": "<local-conversation-id>",
+          "episode_no": 1,
+          "split": "development",
+          "pilot_category": "technical_problem_solving"
+        }
+      ]
+    }
+
+Prepare the annotation scaffold and validate it:
+
+    mosaic-eval-semantic prepare --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --selection .\data\evaluation\semantic\selection.json --output .\data\evaluation\semantic\dataset.json
+    mosaic-eval-semantic validate --dataset .\data\evaluation\semantic\dataset.json
+
+Preparation checks workspace ownership, storage and derivation permissions, source retention and parse status. It resolves the exact deterministic episode message IDs and source archive SHA-256. It writes a draft scaffold with empty records and reviewer IDs. It does not copy transcript text, create semantic runs, invoke a model or mutate SQLite. Output must stay under data/evaluation/semantic/, which is ignored by Git. Existing output files are never overwritten.
+
+### 15.3 Human annotation and evaluation inputs
+
+Annotate the dataset manifest locally. For each case, add source-grounded records, exact message or attachment evidence, category-specific labels and reviewer IDs. Holdout annotations must be adjudicated by at least two reviewers.
+
+Create a run-map JSON object mapping every selected case ID to an explicitly selected saved semantic-run ID. Create an adjudication JSON array with one complete two-reviewer adjudication per selected case. The CLI never guesses which run is latest.
+
+The current run command evaluates exactly one split. Keep separate run-map and adjudication files for development and holdout:
+
+    data/evaluation/semantic/
+        dataset.json
+        runs-development.json
+        adjudications-development.json
+        runs-holdout.json
+        adjudications-holdout.json
+        reports/
+
+Run each split separately. Example development command:
+
+    mosaic-eval-semantic run --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --dataset .\data\evaluation\semantic\dataset.json --runs .\data\evaluation\semantic\runs-development.json --adjudications .\data\evaluation\semantic\adjudications-development.json --split development --output .\data\evaluation\semantic\reports\development.json
+
+Use the corresponding holdout files and --split holdout for the protected holdout report.
+
+Reports are JSON exports inside the ignored local data directory. The CLI does not store reports in SQLite. The saved-run adapter rechecks current source inputs, permissions, output hashes, prompt and segmentation compatibility, and attachment extraction provenance before scoring.
+
+### 15.4 EV-05 completion boundary
+
+Implemented:
+- category-aware selection and annotation contracts;
+- read-only selection-to-scaffold preparation;
+- local workspace listing, dataset validation and split-specific evaluation commands;
+- private output-path enforcement and no-overwrite behavior;
+- report aggregation by pilot category;
+- CLI tests for scaffold contents, transcript-text exclusion and no database mutation.
+
+Still required before claiming the human-reviewed pilot complete:
+- select and annotate the 24 permissioned conversations;
+- independently review and adjudicate holdout cases;
+- produce baseline development and holdout reports;
+- analyse error examples and document the highest-impact next fixes.
+
+No empirical extraction-quality result is claimed by this CLI or its synthetic tests.
