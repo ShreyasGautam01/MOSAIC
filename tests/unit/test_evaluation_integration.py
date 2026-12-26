@@ -371,3 +371,78 @@ def test_saved_run_loader_rechecks_current_derivation_permission(
             semantic_run_ids={case.case_id: run_id},
             split="development",
         )
+
+
+
+def test_saved_run_loader_rejects_changed_canonical_message_input(
+    database: Database,
+    settings: Settings,
+    chatgpt_zip: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace_id, source_artifact_id = _import_source(database, settings, chatgpt_zip)
+    with database.connect() as connection:
+        conversation_id = str(connection.execute(
+            "SELECT id FROM conversations WHERE source_artifact_id=? ORDER BY id LIMIT 1",
+            (source_artifact_id,),
+        ).fetchone()["id"])
+        source_sha256 = str(connection.execute(
+            "SELECT sha256 FROM source_artifacts WHERE id=?",
+            (source_artifact_id,),
+        ).fetchone()["sha256"])
+    conversation = get_conversation(database, conversation_id)
+    assert conversation is not None
+    first_episode = segment_messages(conversation["messages"])[0]
+    message_id = str(first_episode["message_ids"][0])
+
+    async def fake_analyse(_settings: Settings, _prompt: str) -> EpisodeAnalysisSubmission:
+        return EpisodeAnalysisSubmission(episode_summary="A saved summary.")
+
+    monkeypatch.setattr(semantic_archive, "analyse_episode_with_ollama", fake_analyse)
+    asyncio.run(
+        semantic_archive.execute_semantic_archive_analysis(
+            database,
+            replace(settings, ollama_model="fixture-local-model"),
+            workspace_id=workspace_id,
+            source_artifact_id=source_artifact_id,
+            confirm_semantic_analysis=True,
+            max_episodes=1,
+        )
+    )
+    with database.connect() as connection:
+        run_id = str(connection.execute(
+            """SELECT id FROM semantic_runs
+               WHERE workspace_id=? AND conversation_id=? ORDER BY created_at,id LIMIT 1""",
+            (workspace_id, conversation_id),
+        ).fetchone()["id"])
+        connection.execute(
+            "UPDATE messages SET content_text=content_text || ' changed' WHERE id=?",
+            (message_id,),
+        )
+
+    case = CaseAnnotation(
+        case_id="evaluation-case-input-changed",
+        conversation_id=conversation_id,
+        episode_no=1,
+        episode_message_ids=[str(value) for value in first_episode["message_ids"]],
+        split="development",
+        source_sha256=source_sha256,
+        review_status="reviewed",
+        reviewer_ids=["annotator-1"],
+        records=[],
+    )
+    dataset = EvaluationDataset(
+        dataset_id="saved-run-input-changed",
+        dataset_version="1.0.0",
+        created_at=datetime(2026, 12, 27, tzinfo=timezone.utc),
+        cases=[case],
+    )
+
+    with pytest.raises(ValueError, match="source inputs or analysis permissions changed"):
+        load_saved_evaluation_inputs(
+            database,
+            workspace_id=workspace_id,
+            dataset=dataset,
+            semantic_run_ids={case.case_id: run_id},
+            split="development",
+        )
