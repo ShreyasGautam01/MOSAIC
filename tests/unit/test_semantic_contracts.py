@@ -170,3 +170,43 @@ def test_model_cannot_mark_knowledge_as_user_confirmed() -> None:
     analysis_data["knowledge_items"][0]["interpretation_class"] = "user_confirmed"
     with pytest.raises(ValidationError, match="Model output cannot mark knowledge as user_confirmed"):
         EpisodeAnalysisSubmission.model_validate(analysis_data)
+
+
+def test_interaction_actor_role_must_match_cited_source() -> None:
+    analysis = _valid_analysis()
+    analysis.interaction_observations[0].actor_role = "assistant"
+    with pytest.raises(ValueError, match="Interaction observation actor role"):
+        validate_episode_evidence(
+            analysis,
+            {
+                "m-user": "How should I index a SQLite table?",
+                "m-assistant": "Inspect the query plan before adding an index.",
+            },
+            {"m-user": "user", "m-assistant": "assistant"},
+        )
+
+
+def test_assertion_speaker_must_match_cited_source() -> None:
+    analysis = _valid_analysis()
+    analysis.assertions[0].speaker_role = "user"
+    with pytest.raises(ValueError, match="Semantic assertion actor role"):
+        validate_episode_evidence(
+            analysis,
+            {
+                "m-user": "How should I index a SQLite table?",
+                "m-assistant": "Inspect the query plan before adding an index.",
+            },
+            {"m-user": "user", "m-assistant": "assistant"},
+        )
+
+
+def test_message_role_map_must_match_episode_message_ids() -> None:
+    with pytest.raises(ValueError, match="Message role map must describe exactly"):
+        validate_episode_evidence(
+            _valid_analysis(),
+            {
+                "m-user": "How should I index a SQLite table?",
+                "m-assistant": "Inspect the query plan before adding an index.",
+            },
+            {"m-user": "user"},
+        )

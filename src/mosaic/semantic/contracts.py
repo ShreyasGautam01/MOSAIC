@@ -213,16 +213,40 @@ def _referenced_message_ids(analysis: EpisodeAnalysisSubmission) -> set[str]:
     return references
 
 
+def _message_evidence_ids(evidence: Sequence[EvidenceReference]) -> set[str]:
+    return {
+        item.message_id
+        for item in evidence
+        if item.source_type == "message" and item.message_id is not None
+    }
+
+
+def _validate_actor_role(
+    actor_role: str,
+    message_ids: set[str],
+    message_roles: Mapping[str, str],
+    *,
+    observation_type: str,
+) -> None:
+    if actor_role == "unknown" or not message_ids:
+        return
+    source_roles = {message_roles[message_id] for message_id in message_ids}
+    if actor_role not in source_roles:
+        raise ValueError(
+            f"{observation_type} actor role '{actor_role}' does not match cited source message roles"
+        )
+
+
 def validate_episode_evidence(
     analysis: EpisodeAnalysisSubmission,
     message_contents: Mapping[str, str],
+    message_roles: Mapping[str, str] | None = None,
 ) -> None:
     """Reject fabricated message IDs and exact spans absent from cited messages.
 
     Attachment and experiment locators are structurally validated by
-    EvidenceReference and must be checked against their respective database
-    records by the persistence service. This function validates message evidence
-    because it receives only episode message contents.
+    EvidenceReference and must be checked against database records by the
+    persistence service. Supply message_roles to validate speaker attribution.
     """
 
     available_ids = set(message_contents)
@@ -232,6 +256,38 @@ def validate_episode_evidence(
         raise ValueError(
             "Analysis referenced message IDs outside the episode: " + ", ".join(unknown_ids)
         )
+
+    if message_roles is not None:
+        if set(message_roles) != available_ids:
+            raise ValueError("Message role map must describe exactly the supplied episode messages")
+        for observation in analysis.interaction_observations:
+            _validate_actor_role(
+                observation.actor_role,
+                set(observation.source_message_ids),
+                message_roles,
+                observation_type="Interaction observation",
+            )
+        for assertion in analysis.assertions:
+            _validate_actor_role(
+                assertion.speaker_role,
+                _message_evidence_ids(assertion.evidence),
+                message_roles,
+                observation_type="Semantic assertion",
+            )
+        for observation in analysis.reasoning_observations:
+            _validate_actor_role(
+                observation.actor_role,
+                _message_evidence_ids(observation.evidence),
+                message_roles,
+                observation_type="Reasoning observation",
+            )
+        for decision in analysis.decisions:
+            _validate_actor_role(
+                decision.decision_maker_role,
+                _message_evidence_ids(decision.evidence),
+                message_roles,
+                observation_type="Decision observation",
+            )
 
     evidence_groups: Sequence[Sequence[EvidenceReference]] = [
         *(assertion.evidence for assertion in analysis.assertions),
