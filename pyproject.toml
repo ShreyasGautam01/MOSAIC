@@ -38,6 +38,7 @@ mosaic-catalog-chatgpt-attachments = "mosaic.chatgpt_attachment_catalog_cli:main
 mosaic-link-chatgpt-attachments = "mosaic.chatgpt_attachment_relationship_cli:main"
 mosaic-extract-chatgpt-attachments = "mosaic.chatgpt_attachment_extraction_cli:main"
 mosaic-analyse-chatgpt = "mosaic.chatgpt_semantic_cli:main"
+mosaic-eval-semantic = "mosaic.evaluation.cli:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mosaic"]
