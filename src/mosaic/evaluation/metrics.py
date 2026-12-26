@@ -13,6 +13,7 @@ from pydantic import Field
 from mosaic.evaluation.contracts import (
     CaseAdjudication,
     CaseAnnotation,
+    DatasetSplit,
     EvaluationContract,
     EvaluationDataset,
     PredictionCase,
@@ -70,6 +71,7 @@ class EvaluationReport(EvaluationContract):
     evaluator_version: str
     dataset_id: str
     dataset_version: str
+    split: DatasetSplit
     case_count: int
     reference_record_count: int
     predicted_record_count: int
@@ -349,23 +351,28 @@ def evaluate_dataset(
     predictions: Sequence[PredictionCase],
     adjudications: Sequence[CaseAdjudication],
     *,
+    split: DatasetSplit,
     message_text_by_case: Mapping[str, Mapping[str, str]],
     attachment_text_by_case: Mapping[str, Mapping[tuple[str, str], str]] | None = None,
     attachment_message_ids_by_case: Mapping[
         str, Mapping[tuple[str, str], set[str]]
     ] | None = None,
 ) -> EvaluationReport:
-    """Evaluate every case in one dataset and return a reproducible scorecard.
+    """Evaluate exactly one dataset split and return a reproducible scorecard.
 
-    Each case needs exactly one saved prediction and one complete two-reviewer
-    adjudication. The caller supplies canonical source text already resolved from
-    MOSAIC's local database. This function performs no file, database, network, or
-    inference operations.
+    Development and holdout cases are never aggregated into the same report. Each
+    selected case needs exactly one saved prediction and one complete adjudication.
+    The caller supplies canonical source text already resolved from MOSAIC's local
+    database. This function performs no file, database, network, or inference operations.
     """
+
+    selected_cases = [case for case in dataset.cases if case.split == split]
+    if not selected_cases:
+        raise ValueError(f"The dataset contains no cases in the requested split: {split}")
 
     prediction_by_case = {prediction.case_id: prediction for prediction in predictions}
     adjudication_by_case = {item.case_id: item for item in adjudications}
-    expected_case_ids = {case.case_id for case in dataset.cases}
+    expected_case_ids = {case.case_id for case in selected_cases}
     if len(prediction_by_case) != len(predictions):
         raise ValueError("A dataset cannot contain more than one prediction per case")
     if len(adjudication_by_case) != len(adjudications):
@@ -379,8 +386,12 @@ def evaluate_dataset(
 
     attachments = attachment_text_by_case or {}
     attachment_links = attachment_message_ids_by_case or {}
+    if not set(attachments).issubset(expected_case_ids):
+        raise ValueError("Attachment text supplied for a case outside the selected split")
+    if not set(attachment_links).issubset(expected_case_ids):
+        raise ValueError("Attachment links supplied for a case outside the selected split")
     case_scores: list[CaseEvaluation] = []
-    for reference_case in dataset.cases:
+    for reference_case in selected_cases:
         case_id = reference_case.case_id
         case_scores.append(
             evaluate_case(
@@ -431,16 +442,31 @@ def evaluate_dataset(
     ])
 
     identity = {
+        "evaluator_version": EVALUATOR_VERSION,
         "dataset_id": dataset.dataset_id,
         "dataset_version": dataset.dataset_version,
+        "annotation_schema_version": dataset.annotation_schema_version,
+        "split": split,
         "predictions": sorted(
-            (item.case_id, item.semantic_run_id, item.output_sha256)
+            (
+                item.case_id,
+                item.semantic_run_id,
+                item.source_sha256,
+                item.output_sha256,
+                item.schema_version,
+                item.prompt_version,
+                item.segmentation_version,
+                item.model_label,
+                item.model_version,
+            )
             for item in predictions
         ),
         "adjudications": sorted(
             (
                 item.case_id,
                 item.semantic_run_id,
+                item.review_protocol_version,
+                item.review_complete,
                 tuple(sorted(item.reviewer_ids)),
                 tuple(sorted(
                     (match.reference_record_id, match.prediction_id)
@@ -459,6 +485,7 @@ def evaluate_dataset(
         evaluator_version=EVALUATOR_VERSION,
         dataset_id=dataset.dataset_id,
         dataset_version=dataset.dataset_version,
+        split=split,
         case_count=len(case_scores),
         reference_record_count=sum(score.reference_record_count for score in case_scores),
         predicted_record_count=sum(score.predicted_record_count for score in case_scores),
