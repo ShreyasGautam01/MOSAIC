@@ -13,6 +13,7 @@ from mosaic.evaluation.contracts import (
     CaseAdjudication,
     DatasetSplit,
     EvaluationDataset,
+    PredictionCase,
 )
 from mosaic.evaluation.metrics import EvaluationReport, evaluate_dataset
 from mosaic.evaluation.predictions import prediction_case_from_analysis
@@ -30,7 +31,7 @@ from mosaic.services.semantic_analysis import (
 class SavedEvaluationInputs:
     """Canonical source context and saved model predictions for one selected split."""
 
-    predictions: tuple
+    predictions: tuple[PredictionCase, ...]
     message_text_by_case: Mapping[str, Mapping[str, str]]
     attachment_text_by_case: Mapping[str, Mapping[tuple[str, str], str]]
     attachment_message_ids_by_case: Mapping[
@@ -69,7 +70,7 @@ def load_saved_evaluation_inputs(
     if any(not semantic_run_ids[case_id].strip() for case_id in expected_case_ids):
         raise ValueError("Semantic run IDs cannot be blank")
 
-    predictions = []
+    predictions: list[PredictionCase] = []
     message_text_by_case: dict[str, dict[str, str]] = {}
     attachment_text_by_case: dict[str, dict[tuple[str, str], str]] = {}
     attachment_message_ids_by_case: dict[
@@ -198,7 +199,7 @@ def load_saved_evaluation_inputs(
             )
 
         validate_episode_evidence(analysis, message_texts, message_roles)
-        attachment_inputs, _attachment_report = load_episode_attachment_inputs(
+        attachment_inputs, _ = load_episode_attachment_inputs(
             database,
             workspace_id=workspace_id,
             conversation=conversation,
