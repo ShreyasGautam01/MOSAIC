@@ -132,12 +132,16 @@ def prediction_case_from_analysis(
         )
 
     for knowledge in parsed.knowledge_items:
-        if knowledge.interpretation_class not in {"explicit", "inferred"}:
+        if knowledge.interpretation_class == "explicit":
+            knowledge_interpretation: InterpretationClass = "explicit"
+        elif knowledge.interpretation_class == "inferred":
+            knowledge_interpretation = "inferred"
+        else:
             raise ValueError("Knowledge predictions cannot be user-confirmed")
         add(
             "knowledge_item",
             knowledge.canonical_text,
-            knowledge.interpretation_class,
+            knowledge_interpretation,
             labels={"kind": knowledge.kind, "scope": knowledge.scope},
             evidence=[
                 EvidenceReference(source_type="message", message_id=message_id)
