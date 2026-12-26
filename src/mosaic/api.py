@@ -360,7 +360,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             "redaction_report": redaction_report,
             "notice": (
                 "This analysis preview passed schema and source validation but is not persisted. "
-                "Versioned semantic persistence is a separate implementation step."
+                "Use the explicit Analyse & save candidates action to commit a versioned run."
             ),
         }
 

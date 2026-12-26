@@ -1597,7 +1597,7 @@ def test_episode_analysis_rechecks_attachment_episode_link_inside_persistence_tr
         headers={"Idempotency-Key": "si04-toc-tou-0001"},
     )
     assert response.status_code == 422
-    assert "does not resolve" in response.json()["detail"].lower()
+    assert "no longer resolves" in response.json()["detail"].lower()
     with client.app.state.database.connect() as connection:
         count = connection.execute("SELECT COUNT(*) FROM semantic_runs").fetchone()[0]
     assert count == 0
@@ -1607,7 +1607,7 @@ def test_episode_analysis_rechecks_attachment_text_hash_inside_persistence_trans
 ) -> None:
     import hashlib
 
-    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission
 
     _import_zip(client, chatgpt_zip)
     conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
@@ -1616,10 +1616,6 @@ def test_episode_analysis_rechecks_attachment_text_hash_inside_persistence_trans
     user_message_id = next(
         item["id"] for item in conversation["messages"]
         if item["id"] in episode["message_ids"] and item["role"] == "user"
-    )
-    assistant_message_id = next(
-        item["id"] for item in conversation["messages"]
-        if item["id"] in episode["message_ids"] and item["role"] == "assistant"
     )
     _seed_attachment_text(
         client, conversation_id, user_message_id,
@@ -1640,22 +1636,10 @@ def test_episode_analysis_rechecks_attachment_text_hash_inside_persistence_trans
                    WHERE id='extract-text-race'""",
                 (replacement_text, text_hash, len(replacement_text)),
             )
+        # The model may omit a citation even though the attachment influenced
+        # its output. The transaction must still revalidate every prompt input.
         return EpisodeAnalysisSubmission(
-            episode_summary="The attachment changes while model inference is running.",
-            assertions=[SemanticAssertion(
-                assertion_text="The attachment defines transaction isolation.",
-                speaker_role="assistant",
-                speech_act="reported",
-                evidence=[
-                    EvidenceReference(source_type="message", message_id=assistant_message_id),
-                    EvidenceReference(
-                        source_type="attachment_text",
-                        attachment_asset_id="asset-text-race",
-                        attachment_extraction_id="extract-text-race",
-                        exact_span="transaction isolation",
-                    ),
-                ],
-            )],
+            episode_summary="The attachment changes while model inference is running."
         )
 
     monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)

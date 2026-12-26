@@ -31,6 +31,7 @@ def test_semantic_input_hash_includes_strategy_analysis_configuration() -> None:
 
     assert without_strategies != with_strategies
 
+
 def test_semantic_input_hash_includes_attachment_extraction_content_and_identity() -> None:
     conversation = {
         "id": "conversation-1",
@@ -50,6 +51,7 @@ def test_semantic_input_hash_includes_attachment_extraction_content_and_identity
     attachment = {
         "asset_id": "asset-1",
         "extraction_id": "extraction-1",
+        "extraction_link_id": "link-1",
         "extractor_name": "fixture-extractor",
         "extractor_version": "fixture-v1",
         "extraction_status": "extracted",

@@ -45,13 +45,17 @@ Split by source conversation, not messages or episodes. Protect a holdout. Targe
 - The persistence API requires an `Idempotency-Key`. Same-key/same-input retries return the existing run; reuse for a different input or strategy configuration conflicts.
 - Storage, derivation, and strategy permissions are checked at the API boundary and rechecked inside the persistence transaction. The browser CORS policy permits the idempotency header.
 - Knowledge and observations derived from model output remain candidates. The model cannot confirm its own output.
+- **SI-04 complete:** bounded, redacted extracted attachment text is supplied only when a resolved asset/message relationship ties it to a message in the selected episode. The prompt records asset and extraction IDs, current extractor version, and linked message IDs.
+- Attachment evidence requires an exact quotation and must resolve to the current extraction. Persistence rechecks extraction-link identity, text hash, extractor policy, and the complete episode-message linkage snapshot inside the transaction.
+- Semantic derivation does not depend on attachment FTS permission. Indexing and derivation remain independent controls.
+- Attachments not extracted, empty, unsupported, stale, ambiguous, unresolved, or outside the episode are excluded. No binary attachment payload is passed to the model.
 
 ## Next sequence
 
 1. Run a small, human-reviewed pilot across technical problem-solving, conceptual learning, research, debugging, planning, and everyday conversations.
 2. Create source-conversation-level train/holdout splits and annotate attribution, objectives, constraints, claims/spans, decisions, corrections, outcomes, and open questions.
 3. Measure evidence validity, exact-span precision, attribution, explicit/inferred classification, unsupported inference, false merges, runtime, memory, storage, and failure recovery.
-4. Use pilot errors to prioritize semantic topic segmentation and attachment-text analysis.
+4. Use pilot errors to prioritize semantic topic segmentation and attachment-derived knowledge evidence.
 5. Begin archive-wide resumable processing only after the bounded pilot has acceptable measured quality.
 
 Cross-conversation synthesis, semantic retrieval/reasoning, and adaptive evaluation remain dependent work packages. Do not interpret roadmap targets as achieved metrics.

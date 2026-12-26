@@ -384,15 +384,29 @@ def _resolve_evidence_locators(
     expected_attachments: list[dict[str, Any]],
     evidence: list[EvidenceReference],
 ) -> dict[int, str]:
-    """Resolve all evidence in one bounded query and recheck the input snapshot."""
+    """Resolve evidence and revalidate every attachment used to build the prompt."""
 
     attachment_evidence = [
         item for item in evidence if item.source_type == "attachment_text"
     ]
     attachment_links: dict[int, str] = {}
-    if attachment_evidence:
+    expected_by_key = {
+        (str(item["asset_id"]), str(item["extraction_id"])): item
+        for item in expected_attachments
+    }
+    cited_keys = {
+        (str(item.attachment_asset_id), str(item.attachment_extraction_id))
+        for item in attachment_evidence
+    }
+    if not cited_keys.issubset(expected_by_key):
+        raise ValueError("Attachment evidence was not part of the validated episode input")
+
+    # Revalidate every attachment included in the model prompt, not only attachments
+    # the model chose to cite. Otherwise output derived from a stale attachment could
+    # be persisted merely by omitting an explicit attachment citation.
+    if expected_attachments:
         if source_artifact_id is None or not episode_message_ids:
-            raise ValueError("Attachment evidence requires source artifact and episode provenance")
+            raise ValueError("Attachment inputs require source artifact and episode provenance")
         source_row = connection.execute(
             """SELECT metadata_json FROM source_artifacts
                WHERE id=? AND workspace_id=?""",
@@ -400,25 +414,17 @@ def _resolve_evidence_locators(
         ).fetchone()
         if not source_row:
             raise ValueError("Attachment evidence source artifact is unavailable")
-        source_metadata = json.loads(source_row["metadata_json"])
+        try:
+            source_metadata = json.loads(source_row["metadata_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("Attachment extraction policy metadata is invalid") from exc
         extraction_policy = source_metadata.get("attachment_extraction") or {}
         current_extractor_name = extraction_policy.get("extractor_name")
         current_extractor_version = extraction_policy.get("extractor_version")
         if not current_extractor_name or not current_extractor_version:
-            raise ValueError("Attachment evidence has no current extraction policy")
+            raise ValueError("Attachment inputs have no current extraction policy")
 
-        expected_by_key = {
-            (str(item["asset_id"]), str(item["extraction_id"])): item
-            for item in expected_attachments
-        }
-        cited_keys = {
-            (str(item.attachment_asset_id), str(item.attachment_extraction_id))
-            for item in attachment_evidence
-        }
-        if not cited_keys.issubset(expected_by_key):
-            raise ValueError("Attachment evidence was not part of the validated episode input")
-
-        asset_ids = sorted({asset_id for asset_id, _ in cited_keys})
+        asset_ids = sorted({asset_id for asset_id, _ in expected_by_key})
         asset_placeholders = ",".join("?" for _ in asset_ids)
         message_placeholders = ",".join("?" for _ in episode_message_ids)
         rows = connection.execute(
@@ -465,11 +471,12 @@ def _resolve_evidence_locators(
                 current_by_key[key] = current
             current["message_ids"].add(str(row["message_id"]))
 
-        for key in cited_keys:
-            expected = expected_by_key[key]
+        for key, expected in expected_by_key.items():
             current = current_by_key.get(key)
             if current is None or current["extraction_status"] not in {"extracted", "truncated"}:
-                raise ValueError("Attachment evidence no longer resolves to a current extraction")
+                raise ValueError(
+                    "Attachment input no longer resolves to the selected episode and extraction policy"
+                )
             expected_hash = hashlib.sha256(
                 str(expected["extracted_text"]).encode("utf-8")
             ).hexdigest()
@@ -491,6 +498,8 @@ def _resolve_evidence_locators(
             if not item.exact_span or item.exact_span not in current["extracted_text"]:
                 raise ValueError("Attachment exact_span is not present in the cited extraction")
             attachment_links[id(item)] = current["extraction_link_id"]
+    elif attachment_evidence:
+        raise ValueError("Attachment evidence was not part of the validated episode input")
 
     for item in evidence:
         if item.source_type == "experiment_result":
