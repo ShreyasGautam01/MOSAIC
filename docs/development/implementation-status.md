@@ -59,13 +59,15 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Semantic processing of extracted attachment text, embeddings and knowledge candidate generation; current attachment search is lexical FTS5 only.
 - Dependency-aware source deletion and full data-retention UI.
 - Semantic embeddings, vector retrieval, knowledge graph relationship suggestions, and cross-conversation consolidation.
-- Fully persisted/versioned episode analysis, semantic segmentation beyond the user-turn heuristic, disagreement resolution, strategy comparison, and model performance ledger.
+- Semantic segmentation beyond the user-turn heuristic, disagreement resolution, strategy comparison, and model performance ledger.
 - Objectives and parallel/sequential/adversarial coordination UI.
 - Experiment design/runner, benchmark suite management, and evidence-gated procedure promotion.
 - Browser companion. No provider page scraping, DOM access, cookies, auto-fill, or auto-submit is included.
 - Encrypted backup/export, Windows installer, and end-user recovery workflow.
 
 ## Validation performed
+
+- GitHub Actions run [51954082912](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51954082912) for SI-03: Ruff, Python bytecode compilation, **118 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed. One Starlette/httpx TestClient deprecation warning remains; it did not fail CI.
 - GitHub Actions run [50674861943](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50674861943): attachment full-text search backend passed **72 tests** on Python 3.11, 3.12 and 3.13; Ruff, compilation, frontend typecheck and build passed.
 
 - Local backend pytest suite: **34 passed**.

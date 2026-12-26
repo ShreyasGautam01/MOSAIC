@@ -7,7 +7,7 @@ This workstream extends existing MOS-030–MOS-065; it does not replace them.
 | Work package | Dependencies | Scope | Exit evidence |
 |---|---|---|---|
 | SI-01 Contracts | Canonical schemas | Typed episode output and evidence validation | Reject invalid fields, locators, fabricated IDs, and unsupported quotations |
-| SI-02 Episode analysis | SI-01, MOS-031/032 | Better semantic segmentation and staged bounded analysis | Annotated conversations yield complete, source-grounded reports |
+| SI-02 Episode analysis | SI-01, MOS-031/032 | Bounded semantic analysis over deterministic user-turn episodes | Annotated episodes yield source-grounded, schema-valid reports |
 | SI-03 Persistence | SI-01/02, MOS-040 | Semantic runs, observations, evidence and candidates; migrations after schema mapping | Transactional idempotent writes and versioned re-analysis |
 | SI-04 Attachment evidence | Existing extraction, SI-01 | Typed references to extracted text, asset, extraction and source | Exact extraction trace and independent derivation permission checks |
 | SI-05 Archive jobs | SI-02/03, MOS-013 | Local checkpoints, retries, cancellation, progress and resume | Kill/restart tests produce no lost or duplicate output |
@@ -37,31 +37,21 @@ Measure reference validity, exact-span precision, extraction precision/recall, s
 
 Split by source conversation, not messages or episodes. Protect a holdout. Targets are not achieved metrics until measured with sample sizes and uncertainty.
 
-## Immediate sequence
+## Delivered sequence — 2026-12-26
 
-1. SI-01 contracts and tests.
-2. Semantic model and ADR-003.
-3. SI-02 episode analysis without a DB migration until persistence mapping is reviewed.
-4. SI-03 persistence and migration tests.
-5. Pilot on diverse conversations before archive-wide processing.
+- **SI-01 complete:** strict Pydantic output contracts, typed evidence locators, source-message membership and exact-span checks, speaker-role validation, and candidate lifecycle protections.
+- **SI-02 complete:** bounded prompts, local Ollama structured output, source/role validation, separate derivation and strategy gates, and a React episode preview.
+- **SI-03 complete:** migration `0009_semantic_analysis.sql`, transactional versioned runs, stable episode membership, attributed observations, normalized evidence, candidate knowledge, and audit records.
+- The persistence API requires an `Idempotency-Key`. Same-key/same-input retries return the existing run; reuse for a different input or strategy configuration conflicts.
+- Storage, derivation, and strategy permissions are checked at the API boundary and rechecked inside the persistence transaction. The browser CORS policy permits the idempotency header.
+- Knowledge and observations derived from model output remain candidates. The model cannot confirm its own output.
 
+## Next sequence
 
-## Implementation update — 2026-12-26
+1. Run a small, human-reviewed pilot across technical problem-solving, conceptual learning, research, debugging, planning, and everyday conversations.
+2. Create source-conversation-level train/holdout splits and annotate attribution, objectives, constraints, claims/spans, decisions, corrections, outcomes, and open questions.
+3. Measure evidence validity, exact-span precision, attribution, explicit/inferred classification, unsupported inference, false merges, runtime, memory, storage, and failure recovery.
+4. Use pilot errors to prioritize semantic topic segmentation and attachment-text analysis.
+5. Begin archive-wide resumable processing only after the bounded pilot has acceptable measured quality.
 
-- **SI-01 implemented:** strict Pydantic output contracts, typed evidence locators, source-message membership and exact-span checks, speaker-role checks, and self-confirmation rejection. No database migration was needed for this contract-only slice.
-- **SI-02 implemented as a preview vertical slice:** bounded prompt generation, local Ollama structured output, source/role validation, derivation/strategy permission checks, API endpoint, and React preview UI.
-- **Not yet complete:** semantic episode boundary discovery, persistent/versioned semantic runs and observations, attachment-text semantic analysis, resumable whole-archive orchestration, and cross-conversation synthesis. The current preview deliberately does not persist its output.
-
-
-## Implementation update — SI-03
-
-Semantic results can now be committed transactionally as:
-- a versioned `semantic_runs` row with input/output hashes, schema/prompt/segmentation versions, model label, redaction report, and validation report;
-- a stable episode row and `episode_messages` membership;
-- speaker-attributed `semantic_observations` for interactions, assertions, reasoning and decisions;
-- normalized `semantic_observation_evidence` rows;
-- candidate `knowledge_items` and source-linked `knowledge_evidence`.
-
-The persistence endpoint requires an `Idempotency-Key`. It reuses an existing run for the same key/input and rejects reuse for a different input. The transaction rechecks source derivation and strategy permissions. Model-generated records remain candidates.
-
-Still pending: semantic topic segmentation, attachment text in the analysis prompt, full archive jobs, cross-conversation synthesis, semantic retrieval/reasoning, and user-interaction intelligence views.
+Cross-conversation synthesis, semantic retrieval/reasoning, and adaptive evaluation remain dependent work packages. Do not interpret roadmap targets as achieved metrics.
