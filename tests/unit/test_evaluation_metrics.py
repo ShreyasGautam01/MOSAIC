@@ -610,6 +610,7 @@ def test_dataset_report_aggregates_counts_and_has_reproducible_identity() -> Non
     assert report.overall.f1 == 1.0
     assert report.macro_f1 == 1.0
     assert report.semantic_run_ids == ["run-001"]
+    assert report.pilot_category_scores["technical_problem_solving"].f1 == 1.0
 
 
 def test_dataset_report_rejects_missing_prediction_or_adjudication() -> None:
@@ -742,3 +743,41 @@ def test_invalid_knowledge_quote_does_not_reduce_locator_validity() -> None:
 
     assert result.evidence_validity.rate == 1.0
     assert result.exact_span_validity.rate == 0.0
+
+
+
+def test_evaluator_rejects_invalid_human_reference_evidence() -> None:
+    reference = _reference_case([
+        ReferenceRecord(
+            record_id="ref-assertion",
+            record_type="assertion",
+            content="Inspect the query plan before adding an index.",
+            interpretation_class="explicit",
+            speaker_role="assistant",
+            labels={"speech_act": "proposed"},
+            evidence=[ReferenceEvidence(
+                source_type="message",
+                message_id="m-assistant",
+                exact_span="This quotation was invented by the annotator.",
+            )],
+        )
+    ])
+    with pytest.raises(ValueError, match="Exact reference span is not present"):
+        evaluate_case(
+            reference,
+            _prediction_case([
+                _prediction_record(
+                    "assertion:0001",
+                    "assertion",
+                    "Inspect the query plan before adding an index.",
+                    speaker_role="assistant",
+                    labels={"speech_act": "proposed"},
+                    evidence=[EvidenceReference(
+                        source_type="message",
+                        message_id="m-assistant",
+                    )],
+                )
+            ]),
+            _adjudication([("ref-assertion", "assertion:0001")]),
+            message_text_by_id=MESSAGE_TEXT,
+        )
