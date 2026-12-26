@@ -68,15 +68,22 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Public test data is synthetic. Real transcripts and private annotations remain under the ignored local `data/evaluation/semantic/` directory.
 
 ### Implemented (EV-03)
-- EV-03 adds deterministic normalization of persisted episode-analysis outputs into stable, typed prediction records. It retains the semantic run ID, source fingerprint, model/prompt/segmentation metadata, and canonical output hash.
-- EV-03 requires explicit complete two-reviewer adjudication links for semantic equivalence. Links are one-to-one and cannot cross record types; unmatched reference/prediction records become false negatives/false positives.
-- EV-03 calculates per-record-type and aggregate precision/recall/F1, macro-F1, speaker attribution accuracy, explicit/inferred accuracy, per-label accuracy, evidence-locator precision/recall, source-resolvability, and exact-span validity. Experiment evidence remains explicitly unverifiable until its own resolver is implemented.
-- The evaluation engine is pure in-memory computation over supplied source text and saved outputs. It does not invoke models, query the database, access the filesystem, or mutate knowledge.
+- EV-03 normalizes saved episode-analysis output into stable, typed prediction records and preserves semantic run, source, model, prompt, segmentation, schema and output-hash metadata.
+- Semantic equivalence requires an explicit, complete two-reviewer adjudication. Links are one-to-one and cannot cross record types; unmatched references and predictions become false negatives and false positives.
+- The deterministic evaluator calculates per-record-type and aggregate precision/recall/F1, macro-F1, speaker attribution accuracy, explicit/inferred accuracy, dimension-label accuracy, evidence-locator precision/recall, source resolvability and exact-span validity.
+- Development and holdout cases are evaluated in separate reports. Experiment-result citations remain explicitly unverifiable until a workspace-scoped experiment evidence resolver exists.
+- The evaluator is pure in-memory computation over supplied source text and saved outputs. It does not invoke models, access the filesystem or mutate knowledge.
+
+### Implemented (EV-04)
+- EV-04 adds a read-only adapter that loads an explicitly selected saved semantic run for each annotated case. It never guesses the latest run, creates a processing job, calls Ollama, or writes an evaluation result to SQLite.
+- The adapter checks workspace/conversation ownership, current storage and derivation permissions, source retention and parse status, source archive fingerprint, completed run status, exact persisted episode membership, and stored output SHA-256.
+- It rejects unsupported prompt or segmentation versions and revalidates the current canonical message/attachment inputs against the semantic run's original input hash. It also rechecks current strategy-analysis permission and message attribution/evidence.
+- Integration tests verify that evaluation leaves semantic runs, observations, evidence, knowledge, audit events and processing jobs unchanged. They also test rejection of changed source hashes, revoked permissions and modified canonical message content.
 
 ### Remaining limitations
-- No evaluation CLI or integration with stored semantic runs exists yet.
-- No CLI or integration with stored semantic runs exists yet. The current scorecard is an in-memory report contract and is not persisted.
+- No `mosaic-eval-semantic` CLI or persistent evaluation-report storage exists yet. The current API is a Python service/function interface and returns an in-memory scorecard.
 - No real-conversation pilot has been annotated or evaluated. Provisional targets in the evaluation plan are not measured results.
+- Experiment-result evidence is reported as unverifiable until a dedicated resolver is implemented.
 - The evaluator does not invoke Ollama and does not modify operational semantic records or knowledge.
 
 ## Not implemented yet
@@ -95,6 +102,21 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 
 ## Validation performed
 
+- GitHub Actions run [51995384007](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51995384007) for EV-01–04: **188 backend tests passed on each of Python 3.11, 3.12, and 3.13**; focused mypy over 10 semantic-evaluation source/test files, Ruff, bytecode compilation, frontend TypeScript typecheck and Vite production build passed. One non-blocking Starlette/httpx TestClient deprecation warning remains.
+- GitHub Actions run [51994363030](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51994363030) for EV-03: **184 backend tests passed on each of Python 3.11, 3.12, and 3.13**, focused mypy, Ruff, bytecode compilation and frontend typecheck/build passed.
+- GitHub Actions run [51968566910](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51968566910) for EV-01–02: **165 backend tests passed on each of Python 3.11, 3.12, and 3.13**, focused mypy, Ruff, bytecode compilation and frontend typecheck/build passed.
+
+- GitHub Actions run [51963643807](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51963643807) for SI-04: Ruff, Python bytecode compilation, **130 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
+- GitHub Actions run [51964739931](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51964739931) for SI-05: Ruff, Python bytecode compilation, **137 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
+- Earlier CI runs reported one non-blocking Starlette/httpx TestClient deprecation warning.
+- GitHub Actions run [50674861943](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50674861943): attachment full-text search backend passed **72 tests** on Python 3.11, 3.12 and 3.13; Ruff, compilation, frontend typecheck and build passed.
+
+- Local backend pytest suite: **34 passed**.
+- Local Python bytecode compilation: passed.
+- GitHub Actions run [41818979251](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/41818979251): Ruff, bytecode compilation, and all 34 backend tests passed on Python 3.11, 3.12, and 3.13.
+- The same CI run successfully installed frontend dependencies, passed the TypeScript typecheck, and produced a Vite production build.
+- The preparation environment cannot resolve `registry.npmjs.org`, so a frontend `package-lock.json` has not yet been generated. CI success verifies the current install/build, but the transitive dependency graph is not yet pinned for reproducible local installs.
+- GitHub Actions run [50669302436](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50669302436) for the resumable archive-import slice: 46 tests passed on Python 3.11; Python 3.12/3.13 backend jobs and frontend typecheck/build passed.
 - GitHub Actions run [51968394778](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51968394778) for EV-01–02: **165 backend tests passed on each of Python 3.11, 3.12, and 3.13**; focused mypy check, Ruff, bytecode compilation, frontend TypeScript typecheck, and Vite production build passed. One non-blocking Starlette/httpx TestClient deprecation warning remains.
 
 - GitHub Actions run [51963643807](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51963643807) for SI-04: Ruff, Python bytecode compilation, **130 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
