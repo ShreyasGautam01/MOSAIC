@@ -37,6 +37,9 @@ export default function App() {
   const [providerPolicies, setProviderPolicies] = useState<ProviderPolicy[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
+  const [conversationReport, setConversationReport] = useState<any | null>(null);
+  const [episodeNumber, setEpisodeNumber] = useState(1);
+  const [episodePreview, setEpisodePreview] = useState<any | null>(null);
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [attachmentSearchResults, setAttachmentSearchResults] = useState<any[]>([]);
@@ -93,9 +96,18 @@ export default function App() {
   };
 
   const openConversation = async (id: string) => {
-    setSelected(id); setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText(''); setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false); setError('');
-    try { setDetail(await request(`/conversations/${id}`)); }
-    catch (e) { setError((e as Error).message); }
+    setSelected(id); setDetail(null); setConversationReport(null); setEpisodePreview(null); setEpisodeNumber(1);
+    setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText('');
+    setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false); setError('');
+    try {
+      const [conversation, report] = await Promise.all([
+        request<any>(`/conversations/${id}`),
+        request<any>(`/conversations/${id}/report`),
+      ]);
+      setDetail(conversation);
+      setConversationReport(report);
+      setEpisodeNumber(report.episodes?.[0]?.episode_no ?? 1);
+    } catch (e) { setError((e as Error).message); }
   };
 
   const openAttachment = async (assetId: string) => {
@@ -208,6 +220,20 @@ export default function App() {
     catch { setError('Clipboard access is unavailable. Select and copy the prompt manually.'); }
   };
 
+  const analyseEpisodePreview = async () => {
+    if (!selected || !episodeNumber) return;
+    setBusy(true); setError(''); setNotice(''); setEpisodePreview(null);
+    try {
+      const result = await request<any>(
+        `/conversations/${selected}/episodes/${episodeNumber}/analysis-preview`,
+        { method: 'POST' },
+      );
+      setEpisodePreview(result);
+      setNotice(`Episode ${episodeNumber} analysis passed source validation. This preview has not been saved.`);
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
   const analyseLocal = async () => {
     if (!selected) return;
     setBusy(true); setError(''); setNotice('');
@@ -298,7 +324,7 @@ export default function App() {
           {searchMode === 'attachments' && !providerPolicies.find((item) => item.provider === 'chatgpt')?.allow_attachment_index && <div className="search-permission-note"><ShieldCheck size={16}/><span>Attachment search is disabled until ChatGPT attachment text indexing is enabled. This permission is separate from message and knowledge indexing.</span><button className="text-button" onClick={() => setTab('settings')}>Open Settings</button></div>}
           {searchSubmitted && searchMode === 'messages' && <div className="search-results"><div className="subheading">Message results · {searchResults.length}</div>{searchResults.length ? searchResults.map((result) => <button className="search-result" key={result.message_id} onClick={() => openConversation(result.conversation_id)}><span className="result-role">{result.role}</span><span><b>{result.title}</b><small>{result.excerpt}</small></span></button>) : <p className="search-empty">No matching messages.</p>}</div>}
           {searchSubmitted && searchMode === 'attachments' && <div className="search-results"><div className="subheading">Attachment results · {attachmentSearchResults.length}</div>{attachmentSearchResults.length ? attachmentSearchResults.map((result) => <button className="attachment-search-result" key={result.asset_id} onClick={() => openAttachment(result.asset_id)}><div className="attachment-search-icon"><FileText size={17}/></div><div className="attachment-search-main"><b>{result.file_name || result.archive_path}</b><small>{result.file_extension} · {(result.byte_size / 1024).toFixed(1)} KB · {result.source_filename || 'ChatGPT archive'}</small><p>{result.excerpt}</p><span className="attachment-open-hint">Open attachment details <ChevronRight size={12}/></span></div></button>) : <p className="search-empty">No matching extracted attachments. Check that the archive has been catalogued, text extraction has completed, and ChatGPT attachment indexing is enabled.</p>}</div>}
-          <div className="library-layout"><div><ConversationList conversations={conversations} onSelect={openConversation} selected={selected}/></div>{detail ? <section className="panel detail-panel"><div className="detail-heading"><div><div className="eyebrow">{detail.provider}</div><h2>{detail.title}</h2><p>{detail.messages.length} messages · source preserved</p></div><button className="icon-button" onClick={() => {setDetail(null);setSelected(null);setAnalysisPacket('');setAnalysisHandoffId('');setAnalysisJsonText('');setAnalysisManualConfirmed(false);setAnalysisStorageConfirmed(false);}}>×</button></div><div className="message-list">{detail.messages.map((message: any) => <div className={`message message-${message.role}`} key={message.id}><div className="message-meta"><span>{message.role}</span><code>#{message.sequence_no}</code></div><p>{message.content_text || `[${message.modality} content not decoded]`}</p><code className="message-id">{message.id}</code></div>)}</div><div className="handoff-tools">{health?.local_model_configured && <button className="secondary" disabled={busy} onClick={analyseLocal}><BrainCircuit size={15}/> Analyse with local model</button>}<label>Analysis destination<select value={destination} onChange={(e) => {setDestination(e.target.value); setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText(''); setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false);}}><option value="manual">Manual analysis</option><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option></select></label><button className="secondary" disabled={busy} onClick={prepareAnalysis}><Sparkles size={15}/> Prepare analysis prompt</button>{analysisPacket && <div className="packet-box"><div className="packet-head"><b>Source-grounded analysis prompt</b><button className="text-button" onClick={copyPacket}><Copy size={14}/> Copy</button></div><textarea readOnly value={analysisPacket}/><small>Handoff expires after 24 hours and can be used once. Review the prompt before transferring it. Cross-provider use requires source and destination policy review.</small><div className="packet-head response-heading"><b>Paste the model's JSON response</b></div><textarea className="response-input" value={analysisJsonText} onChange={(e) => setAnalysisJsonText(e.target.value)} placeholder={`{
+          <div className="library-layout"><div><ConversationList conversations={conversations} onSelect={openConversation} selected={selected}/></div>{detail ? <section className="panel detail-panel"><div className="detail-heading"><div><div className="eyebrow">{detail.provider}</div><h2>{detail.title}</h2><p>{detail.messages.length} messages · source preserved</p></div><button className="icon-button" onClick={() => {setDetail(null);setSelected(null);setConversationReport(null);setEpisodePreview(null);setEpisodeNumber(1);setAnalysisPacket('');setAnalysisHandoffId('');setAnalysisJsonText('');setAnalysisManualConfirmed(false);setAnalysisStorageConfirmed(false);}}>×</button></div><div className="message-list">{detail.messages.map((message: any) => <div className={`message message-${message.role}`} key={message.id}><div className="message-meta"><span>{message.role}</span><code>#{message.sequence_no}</code></div><p>{message.content_text || `[${message.modality} content not decoded]`}</p><code className="message-id">{message.id}</code></div>)}</div><div className="handoff-tools">{health?.local_model_configured && <div className="episode-analysis-tools"><label>Episode to analyse<select aria-label="Episode to analyse" value={episodeNumber} onChange={(e) => {setEpisodeNumber(Number(e.target.value)); setEpisodePreview(null);}}>{(conversationReport?.episodes || []).map((episode: any) => <option key={episode.episode_no} value={episode.episode_no}>Episode {episode.episode_no} · {episode.title}</option>)}</select></label><button className="secondary" disabled={busy || !(conversationReport?.episodes?.length)} onClick={analyseEpisodePreview}><BrainCircuit size={15}/> Preview episode understanding</button><small>Analyses one bounded episode locally. The validated preview is not yet persisted.</small>{episodePreview && <div className="packet-box"><div className="packet-head"><b>Validated episode preview · not saved</b></div><textarea className="response-input" rows={18} readOnly value={JSON.stringify(episodePreview, null, 2)}/></div>}</div>} {health?.local_model_configured && <button className="secondary" disabled={busy} onClick={analyseLocal}><BrainCircuit size={15}/> Analyse whole conversation (legacy)</button>}<label>Analysis destination<select value={destination} onChange={(e) => {setDestination(e.target.value); setAnalysisPacket(''); setAnalysisHandoffId(''); setAnalysisJsonText(''); setAnalysisStorageConfirmed(false); setAnalysisManualConfirmed(false);}}><option value="manual">Manual analysis</option><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option><option value="gemini">Gemini</option></select></label><button className="secondary" disabled={busy} onClick={prepareAnalysis}><Sparkles size={15}/> Prepare analysis prompt</button>{analysisPacket && <div className="packet-box"><div className="packet-head"><b>Source-grounded analysis prompt</b><button className="text-button" onClick={copyPacket}><Copy size={14}/> Copy</button></div><textarea readOnly value={analysisPacket}/><small>Handoff expires after 24 hours and can be used once. Review the prompt before transferring it. Cross-provider use requires source and destination policy review.</small><div className="packet-head response-heading"><b>Paste the model's JSON response</b></div><textarea className="response-input" value={analysisJsonText} onChange={(e) => setAnalysisJsonText(e.target.value)} placeholder={`{
   "summary": "...",
   "items": []
 }`}/>{destination === 'manual' ? <label className="response-consent"><input type="checkbox" checked={analysisManualConfirmed} onChange={(e) => setAnalysisManualConfirmed(e.target.checked)}/> I confirm that I authored this analysis myself; it was not generated by another AI service.</label> : <label className="response-consent"><input type="checkbox" checked={analysisStorageConfirmed} onChange={(e) => setAnalysisStorageConfirmed(e.target.checked)}/> I confirm that Mosaic may store this returned analysis locally.</label>}<button className="secondary" disabled={busy || !analysisJsonText.trim() || !analysisHandoffId || (destination === 'manual' ? !analysisManualConfirmed : !analysisStorageConfirmed)} onClick={importAnalysis}>Import as candidate knowledge</button></div>}</div></section> : <div className="empty-detail"><FileText size={28}/><b>Select a conversation</b><span>Open a source to inspect messages and prepare its analysis prompt.</span></div>}</div>
