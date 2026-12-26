@@ -176,7 +176,7 @@ The first implementation must not pretend that lexical overlap alone establishes
 - repeat-run consistency;
 - cost is reported as local resource consumption, not fabricated monetary estimates.
 
-Report per-category and aggregate results with denominators and raw error examples. Report macro-averaged metrics where category sizes differ.
+Report per-category and aggregate results with denominators and raw error examples. Report macro-averaged metrics where category sizes differ. Never combine development and holdout scores into one report. Run the evaluator once per split; the report identity records the selected split.
 
 ## 8. Provisional pilot gates
 
@@ -274,6 +274,7 @@ The EV-03 evaluator uses a deliberately conservative human-adjudication protocol
 - Attribution, interpretation class, and dimension-specific labels are scored only on adjudicated-equivalent pairs.
 - Evidence-locator precision/recall compares source locators on adjudicated-equivalent pairs. Evidence validity checks whether predicted locators resolve in the supplied episode/source data. Exact-span validity is a separate literal source-substring check.
 - Experiment-result citations are reported as unverifiable in this conversational-source evaluator until a workspace-scoped experiment-result resolver is added. They are not silently counted as valid.
-- The report identity is a deterministic hash of the dataset version, prediction output hashes, semantic run IDs, reviewers, and adjudicated links. The evaluator performs no inference, network access, filesystem access, or database mutation.
+- Each evaluation call selects exactly one split. The evaluator rejects missing or extra predictions for that split and rejects attachment inputs keyed to another split.
+- The report identity is a deterministic hash of evaluator/schema versions, selected split, prediction output hashes and metadata, semantic run IDs, reviewers, adjudication protocol versions, and adjudicated links. The evaluator performs no inference, network access, filesystem access, or database mutation.
 
 The report is a reproducible scorecard, not proof of factual truth. A reference says what a human reviewer judged the conversation to contain; it does not independently verify claims made by speakers.
