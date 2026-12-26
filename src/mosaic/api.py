@@ -60,8 +60,10 @@ from mosaic.services.imports import ImportRejected, execute_import
 from mosaic.services.semantic_analysis import (
     IdempotencyConflict,
     find_semantic_run_by_idempotency_key,
+    load_episode_attachment_inputs,
     persist_episode_analysis,
     semantic_input_hash,
+    validate_episode_attachment_evidence,
 )
 
 logger = logging.getLogger("mosaic")
@@ -311,9 +313,19 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         include_strategies = bool(flags["allow_strategy_analysis"])
 
         try:
-            prompt, redaction_report = build_episode_analysis_prompt(
-                conversation, episode, include_strategies=include_strategies
+            attachments, attachment_source_report = load_episode_attachment_inputs(
+                database,
+                workspace_id=workspace_id(),
+                conversation=conversation,
+                episode=episode,
             )
+            prompt, redaction_report = build_episode_analysis_prompt(
+                conversation,
+                episode,
+                include_strategies=include_strategies,
+                attachments=attachments,
+            )
+            redaction_report["attachment_source_report"] = attachment_source_report
             analysis = await analyse_episode_with_ollama(settings, prompt)
             episode_message_ids = set(episode["message_ids"])
             episode_messages = [
@@ -327,6 +339,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 message["id"]: message["role"] for message in episode_messages
             }
             validate_episode_evidence(analysis, message_contents, message_roles)
+            validate_episode_attachment_evidence(analysis, attachments)
             if not include_strategies and analysis.reasoning_observations:
                 raise ValueError(
                     "Local model returned reasoning observations while strategy analysis is disabled"
@@ -383,11 +396,24 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         include_strategies = bool(flags["allow_strategy_analysis"])
 
         try:
-            prompt, redaction_report = build_episode_analysis_prompt(
-                conversation, episode, include_strategies=include_strategies
+            attachments, attachment_source_report = load_episode_attachment_inputs(
+                database,
+                workspace_id=current_workspace,
+                conversation=conversation,
+                episode=episode,
             )
+            prompt, redaction_report = build_episode_analysis_prompt(
+                conversation,
+                episode,
+                include_strategies=include_strategies,
+                attachments=attachments,
+            )
+            redaction_report["attachment_source_report"] = attachment_source_report
             input_hash = semantic_input_hash(
-                conversation, episode, include_strategies=include_strategies
+                conversation,
+                episode,
+                include_strategies=include_strategies,
+                attachments=attachments,
             )
             existing = find_semantic_run_by_idempotency_key(
                 database,
@@ -400,6 +426,19 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 return existing
 
             analysis = await analyse_episode_with_ollama(settings, prompt)
+            episode_message_ids = set(str(value) for value in episode["message_ids"])
+            episode_messages = [
+                message for message in conversation["messages"]
+                if str(message["id"]) in episode_message_ids
+            ]
+            message_contents = {
+                str(message["id"]): str(message["content_text"]) for message in episode_messages
+            }
+            message_roles = {
+                str(message["id"]): str(message["role"]) for message in episode_messages
+            }
+            validate_episode_evidence(analysis, message_contents, message_roles)
+            validate_episode_attachment_evidence(analysis, attachments)
             result = persist_episode_analysis(
                 database,
                 workspace_id=current_workspace,

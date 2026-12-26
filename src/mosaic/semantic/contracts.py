@@ -74,6 +74,7 @@ class EvidenceReference(SemanticModel):
                 and self.attachment_extraction_id is not None
                 and self.message_id is None
                 and self.experiment_run_id is None
+                and self.exact_span is not None
             )
         else:
             valid = (

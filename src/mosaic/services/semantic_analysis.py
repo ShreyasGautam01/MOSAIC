@@ -40,6 +40,7 @@ def semantic_input_hash(
     episode: dict[str, Any],
     *,
     include_strategies: bool = False,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> str:
     messages_by_id = {
         str(message["id"]): message for message in conversation.get("messages", [])
@@ -56,6 +57,25 @@ def semantic_input_hash(
             "role": str(message["role"]),
             "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
         })
+    attachment_payload = [
+        {
+            "asset_id": str(item["asset_id"]),
+            "extraction_id": str(item["extraction_id"]),
+            "extractor_name": str(item["extractor_name"]),
+            "extractor_version": str(item["extractor_version"]),
+            "extraction_status": str(item["extraction_status"]),
+            "text_sha256": hashlib.sha256(
+                str(item["extracted_text"]).encode("utf-8")
+            ).hexdigest(),
+            "message_ids": sorted(str(value) for value in item["message_ids"]),
+            "original_name": str(item.get("original_name") or ""),
+            "extension": str(item.get("extension") or ""),
+        }
+        for item in sorted(
+            attachments or [],
+            key=lambda value: (str(value["asset_id"]), str(value["extraction_id"])),
+        )
+    ]
     payload = {
         "conversation_id": str(conversation["id"]),
         "conversation_title": str(conversation.get("title") or ""),
@@ -66,6 +86,7 @@ def semantic_input_hash(
         "schema_version": "1.0",
         "include_strategies": bool(include_strategies),
         "messages": ordered_messages,
+        "attachments": attachment_payload,
     }
     return hashlib.sha256(json_compact(payload).encode("utf-8")).hexdigest()
 
@@ -147,29 +168,265 @@ def _all_evidence(analysis: EpisodeAnalysisSubmission) -> list[EvidenceReference
     return evidence
 
 
+def load_episode_attachment_inputs(
+    database: Database,
+    *,
+    workspace_id: str,
+    conversation: dict[str, Any],
+    episode: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Load only current, resolved attachment extractions linked to this episode.
+
+    Attachment indexing permission is intentionally not consulted here. Semantic
+    derivation is authorized separately by the API; this function only resolves
+    source provenance and extraction state.
+    """
+
+    message_ids = [str(value) for value in episode.get("message_ids", [])]
+    if not message_ids or len(message_ids) != len(set(message_ids)):
+        raise ValueError("Episode must contain unique source message IDs")
+    source_artifact_id = conversation.get("source_artifact_id")
+    if not source_artifact_id:
+        with closing(database.connect()) as connection:
+            source_row = connection.execute(
+                """SELECT source_artifact_id FROM conversations
+                   WHERE id=? AND workspace_id=?""",
+                (str(conversation["id"]), workspace_id),
+            ).fetchone()
+        source_artifact_id = source_row["source_artifact_id"] if source_row else None
+    if not source_artifact_id:
+        return [], {
+            "reference_count": 0,
+            "included_asset_count": 0,
+            "excluded_reference_count": 0,
+            "excluded_reasons": {},
+            "extractor_name": None,
+            "extractor_version": None,
+        }
+
+    placeholders = ",".join("?" for _ in message_ids)
+    with closing(database.connect()) as connection:
+        source_row = connection.execute(
+            """SELECT metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source_row:
+            raise LookupError("Conversation source artifact was not found in this workspace")
+        try:
+            source_metadata = json.loads(source_row["metadata_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("Source attachment extraction metadata is invalid") from exc
+        extraction_policy = source_metadata.get("attachment_extraction") or {}
+        extractor_name = extraction_policy.get("extractor_name")
+        extractor_version = extraction_policy.get("extractor_version")
+        if not extractor_name or not extractor_version:
+            return [], {
+                "reference_count": 0,
+                "included_asset_count": 0,
+                "excluded_reference_count": 0,
+                "excluded_reasons": {},
+                "extractor_name": extractor_name,
+                "extractor_version": extractor_version,
+            }
+
+        rows = connection.execute(
+            f"""SELECT
+                    r.id AS reference_id,
+                    r.asset_id,
+                    r.message_id,
+                    r.asset_resolution_status,
+                    r.message_resolution_status,
+                    a.original_name,
+                    a.extension AS catalog_extension,
+                    l.extraction_id,
+                    l.effective_extension,
+                    e.extraction_status,
+                    e.extracted_text,
+                    e.text_sha256,
+                    e.character_count,
+                    e.is_truncated,
+                    e.extractor_name,
+                    e.extractor_version
+                FROM attachment_references r
+                LEFT JOIN attachment_assets a
+                  ON a.id=r.asset_id
+                 AND a.workspace_id=r.workspace_id
+                 AND a.source_artifact_id=r.source_artifact_id
+                LEFT JOIN attachment_asset_extractions l
+                  ON l.workspace_id=r.workspace_id
+                 AND l.source_artifact_id=r.source_artifact_id
+                 AND l.asset_id=r.asset_id
+                 AND l.extractor_version=?
+                LEFT JOIN attachment_extractions e
+                  ON e.id=l.extraction_id
+                 AND e.workspace_id=l.workspace_id
+                 AND e.extractor_name=?
+                 AND e.extractor_version=?
+                WHERE r.workspace_id=?
+                  AND r.source_artifact_id=?
+                  AND r.conversation_id=?
+                  AND r.message_id IN ({placeholders})
+                ORDER BY r.message_id,r.id""",
+            (
+                extractor_version,
+                extractor_name,
+                extractor_version,
+                workspace_id,
+                source_artifact_id,
+                str(conversation["id"]),
+                *message_ids,
+            ),
+        ).fetchall()
+
+    episode_order = {message_id: index for index, message_id in enumerate(message_ids)}
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    excluded_reasons: dict[str, int] = {}
+    eligible_statuses = {"extracted", "truncated"}
+    for row in rows:
+        reason: str | None = None
+        if row["asset_resolution_status"] != "resolved" or not row["asset_id"]:
+            reason = "asset_unresolved"
+        elif row["message_resolution_status"] != "resolved" or not row["message_id"]:
+            reason = "message_unresolved"
+        elif not row["extraction_id"] or row["extraction_status"] is None:
+            reason = "current_extraction_missing"
+        elif row["extraction_status"] not in eligible_statuses:
+            reason = f"extraction_{row['extraction_status']}"
+        elif not isinstance(row["extracted_text"], str) or not row["extracted_text"].strip():
+            reason = "extraction_text_empty"
+
+        if reason:
+            excluded_reasons[reason] = excluded_reasons.get(reason, 0) + 1
+            continue
+
+        key = (str(row["asset_id"]), str(row["extraction_id"]))
+        group = groups.get(key)
+        if group is None:
+            group = {
+                "asset_id": key[0],
+                "extraction_id": key[1],
+                "original_name": str(row["original_name"] or "Unnamed attachment"),
+                "extension": str(row["effective_extension"] or row["catalog_extension"] or ""),
+                "extraction_status": str(row["extraction_status"]),
+                "extractor_name": str(row["extractor_name"]),
+                "extractor_version": str(row["extractor_version"]),
+                "extracted_text": str(row["extracted_text"]),
+                "text_sha256": str(row["text_sha256"] or ""),
+                "message_ids": [],
+            }
+            groups[key] = group
+        message_id = str(row["message_id"])
+        if message_id not in group["message_ids"]:
+            group["message_ids"].append(message_id)
+
+    attachments = list(groups.values())
+    for item in attachments:
+        item["message_ids"].sort(key=lambda value: episode_order[value])
+        if not item["text_sha256"]:
+            item["text_sha256"] = hashlib.sha256(
+                item["extracted_text"].encode("utf-8")
+            ).hexdigest()
+    attachments.sort(
+        key=lambda item: (
+            min(episode_order[value] for value in item["message_ids"]),
+            item["asset_id"],
+        )
+    )
+    return attachments, {
+        "reference_count": len(rows),
+        "included_asset_count": len(attachments),
+        "excluded_reference_count": sum(excluded_reasons.values()),
+        "excluded_reasons": excluded_reasons,
+        "extractor_name": str(extractor_name),
+        "extractor_version": str(extractor_version),
+    }
+
+
+def validate_episode_attachment_evidence(
+    analysis: EpisodeAnalysisSubmission,
+    attachments: list[dict[str, Any]],
+) -> None:
+    """Reject attachment citations not present in the selected episode input."""
+
+    available = {
+        (str(item["asset_id"]), str(item["extraction_id"])): str(item["extracted_text"])
+        for item in attachments
+    }
+    for item in _all_evidence(analysis):
+        if item.source_type != "attachment_text":
+            continue
+        key = (str(item.attachment_asset_id), str(item.attachment_extraction_id))
+        source_text = available.get(key)
+        if source_text is None:
+            raise ValueError(
+                "Attachment evidence does not belong to the selected episode or current extraction"
+            )
+        if not item.exact_span or item.exact_span not in source_text:
+            raise ValueError("Attachment exact_span is not present in the supplied extraction")
+
+
 def _resolve_evidence_locators(
     connection: Any,
     *,
     workspace_id: str,
+    conversation_id: str,
     source_artifact_id: str | None,
+    episode_message_ids: list[str],
     evidence: list[EvidenceReference],
 ) -> dict[int, str]:
     attachment_links: dict[int, str] = {}
+    if any(item.source_type == "attachment_text" for item in evidence):
+        if source_artifact_id is None:
+            raise ValueError("Attachment evidence requires a source artifact")
+        source_row = connection.execute(
+            """SELECT metadata_json FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source_row:
+            raise ValueError("Attachment evidence source artifact is unavailable")
+        source_metadata = json.loads(source_row["metadata_json"])
+        extraction_policy = source_metadata.get("attachment_extraction") or {}
+        current_extractor_name = extraction_policy.get("extractor_name")
+        current_extractor_version = extraction_policy.get("extractor_version")
+        if not current_extractor_name or not current_extractor_version:
+            raise ValueError("Attachment evidence has no current extraction policy")
+    else:
+        current_extractor_name = None
+        current_extractor_version = None
+
+    message_placeholders = ",".join("?" for _ in episode_message_ids)
     for item in evidence:
         if item.source_type == "attachment_text":
-            if source_artifact_id is None:
-                raise ValueError("Attachment evidence requires a source artifact")
+            if not episode_message_ids:
+                raise ValueError("Attachment evidence requires episode message provenance")
             link = connection.execute(
-                """SELECT l.id,e.extracted_text,e.extraction_status
+                f"""SELECT l.id,e.extracted_text,e.extraction_status
                    FROM attachment_asset_extractions l
                    JOIN attachment_extractions e ON e.id=l.extraction_id
+                   JOIN attachment_references r
+                     ON r.workspace_id=l.workspace_id
+                    AND r.source_artifact_id=l.source_artifact_id
+                    AND r.asset_id=l.asset_id
                    WHERE l.workspace_id=? AND l.source_artifact_id=?
-                     AND l.asset_id=? AND l.extraction_id=?""",
+                     AND l.asset_id=? AND l.extraction_id=?
+                     AND l.extractor_version=?
+                     AND e.extractor_name=? AND e.extractor_version=?
+                     AND r.conversation_id=?
+                     AND r.message_id IN ({message_placeholders})
+                     AND r.asset_resolution_status='resolved'
+                     AND r.message_resolution_status='resolved'""",
                 (
                     workspace_id,
                     source_artifact_id,
                     item.attachment_asset_id,
                     item.attachment_extraction_id,
+                    current_extractor_version,
+                    current_extractor_name,
+                    current_extractor_version,
+                    conversation_id,
+                    *episode_message_ids,
                 ),
             ).fetchone()
             if not link or link["extraction_status"] not in {"extracted", "truncated"}:
@@ -349,7 +606,9 @@ def persist_episode_analysis(
         attachment_links = _resolve_evidence_locators(
             connection,
             workspace_id=workspace_id,
+            conversation_id=conversation_id,
             source_artifact_id=conversation_row["source_artifact_id"],
+            episode_message_ids=message_ids,
             evidence=all_evidence,
         )
 
