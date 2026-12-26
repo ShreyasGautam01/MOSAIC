@@ -130,6 +130,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     workspaces.add_argument("--database", type=Path, default=None)
 
+    episodes = commands.add_parser(
+        "episodes",
+        help="List eligible conversation IDs and deterministic episode numbers.",
+    )
+    episodes.add_argument("--database", type=Path, default=None)
+    episodes.add_argument("--workspace-id", required=True)
+    episodes.add_argument("--limit", type=int, default=50)
+
     prepare = commands.add_parser(
         "prepare",
         help="Create a private annotation scaffold from a case-selection manifest.",
@@ -186,6 +194,78 @@ def _run_workspaces(database_path: Path) -> int:
     print("Local MOSAIC workspaces")
     for row in rows:
         print(f"{row['id']}\t{row['name']}")
+    return 0
+
+
+def _run_episodes(database_path: Path, *, workspace_id: str, limit: int) -> int:
+    if limit < 1 or limit > 500:
+        raise ValueError("Episode inventory limit must be between 1 and 500")
+
+    database = Database(database_path)
+    with closing(database.connect()) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        rows = connection.execute(
+            """SELECT
+                   c.id,c.title,c.provider,c.source_artifact_id,
+                   s.retention_state,s.parse_status
+               FROM conversations c
+               JOIN source_artifacts s
+                 ON s.id=c.source_artifact_id AND s.workspace_id=c.workspace_id
+               WHERE c.workspace_id=?
+               ORDER BY c.id""",
+            (workspace_id,),
+        ).fetchall()
+
+    eligible_count = 0
+    excluded_count = 0
+    listed_count = 0
+    print("Eligible local evaluation episodes")
+    for row in rows:
+        provider = str(row["provider"] or "")
+        policy = get_policy_flags(database, workspace_id, provider)
+        if (
+            row["retention_state"] != "retain"
+            or row["parse_status"] not in {"complete", "partial"}
+            or not policy["allow_store"]
+            or not policy["allow_derive"]
+        ):
+            excluded_count += 1
+            continue
+
+        eligible_count += 1
+        if listed_count >= limit:
+            continue
+        conversation_id = str(row["id"])
+        conversation = get_conversation(database, conversation_id)
+        if conversation is None or conversation.get("workspace_id") != workspace_id:
+            excluded_count += 1
+            continue
+        episodes = segment_messages(conversation["messages"])
+        title = " ".join(str(row["title"] or "Untitled conversation").split())[:100]
+        print(
+            f"{conversation_id}\t{provider}\t{title}\t"
+            f"{len(episodes)} episode(s)\t{len(conversation['messages'])} message(s)"
+        )
+        for episode in episodes:
+            sequences = [
+                int(message["sequence_no"])
+                for message in conversation["messages"]
+                if str(message["id"]) in set(str(value) for value in episode["message_ids"])
+            ]
+            if not sequences:
+                continue
+            print(
+                f"  episode={int(episode['episode_no'])} "
+                f"messages={len(episode['message_ids'])} "
+                f"sequence={min(sequences)}-{max(sequences)}"
+            )
+        listed_count += 1
+
+    print(
+        f"Listed {listed_count} conversation(s) (limit {limit}); "
+        f"{eligible_count} eligible conversation(s), {excluded_count} excluded."
+    )
+    print("Transcript text is not displayed. Use the listed IDs and episode numbers in a selection manifest.")
     return 0
 
 
@@ -259,6 +339,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "workspaces":
             return _run_workspaces(_database_path(args.database))
+        if args.command == "episodes":
+            return _run_episodes(
+                _database_path(args.database),
+                workspace_id=args.workspace_id,
+                limit=args.limit,
+            )
         if args.command == "prepare":
             return _run_prepare(args)
         if args.command == "validate":
