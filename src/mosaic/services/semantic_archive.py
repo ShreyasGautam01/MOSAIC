@@ -91,7 +91,6 @@ async def execute_semantic_archive_analysis(
     if max_episodes is not None and max_episodes < 1:
         raise ValueError("max_episodes must be a positive integer when supplied")
 
-    provider_policy = get_policy_flags(database, workspace_id, "chatgpt")
     # The source provider is loaded and checked by the job-creation repository.
     # Resolve the provider first so other imported providers use their own policy.
     with database.connect() as connection:
