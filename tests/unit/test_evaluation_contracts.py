@@ -59,6 +59,7 @@ def _case(**overrides: object) -> CaseAnnotation:
         "episode_no": 1,
         "episode_message_ids": ["message-user", "message-assistant"],
         "split": "development",
+        "pilot_category": "technical_problem_solving",
         "source_sha256": "a" * 64,
         "review_status": "reviewed",
         "reviewer_ids": ["reviewer-1"],
@@ -160,6 +161,58 @@ def test_holdout_requires_adjudicated_reference_annotations() -> None:
 def test_adjudicated_case_requires_two_distinct_reviewers() -> None:
     with pytest.raises(ValidationError, match="at least two distinct reviewers"):
         _case(review_status="adjudicated", reviewer_ids=["reviewer-1"])
+
+
+def test_selection_manifest_rejects_duplicate_case_ids() -> None:
+    from mosaic.evaluation.contracts import EvaluationSelection
+
+    with pytest.raises(ValidationError, match="case_id values must be unique"):
+        EvaluationSelection(
+            dataset_id="semantic-pilot",
+            dataset_version="1.0.0",
+            cases=[
+                {
+                    "case_id": "case-1",
+                    "conversation_id": "conversation-1",
+                    "episode_no": 1,
+                    "split": "development",
+                    "pilot_category": "debugging",
+                },
+                {
+                    "case_id": "case-1",
+                    "conversation_id": "conversation-2",
+                    "episode_no": 1,
+                    "split": "development",
+                    "pilot_category": "research",
+                },
+            ],
+        )
+
+
+def test_selection_manifest_rejects_conversation_split_leakage() -> None:
+    from mosaic.evaluation.contracts import EvaluationSelection
+
+    with pytest.raises(ValidationError, match="cannot appear in more than one dataset split"):
+        EvaluationSelection(
+            dataset_id="semantic-pilot",
+            dataset_version="1.0.0",
+            cases=[
+                {
+                    "case_id": "case-dev",
+                    "conversation_id": "conversation-1",
+                    "episode_no": 1,
+                    "split": "development",
+                    "pilot_category": "debugging",
+                },
+                {
+                    "case_id": "case-holdout",
+                    "conversation_id": "conversation-1",
+                    "episode_no": 2,
+                    "split": "holdout",
+                    "pilot_category": "debugging",
+                },
+            ],
+        )
 
 
 def test_dataset_creation_timestamp_must_be_timezone_aware() -> None:
