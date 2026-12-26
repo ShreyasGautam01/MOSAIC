@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AbstractSet, Mapping
+from collections.abc import Mapping, Set
 from datetime import datetime
 from typing import Literal
 
@@ -173,7 +173,7 @@ def validate_case_evidence(
     message_text_by_id: Mapping[str, str],
     *,
     attachment_text_by_id: Mapping[tuple[str, str], str] | None = None,
-    attachment_message_ids_by_id: Mapping[tuple[str, str], AbstractSet[str]] | None = None,
+    attachment_message_ids_by_id: Mapping[tuple[str, str], Set[str]] | None = None,
 ) -> None:
     """Validate reference evidence against exactly the selected episode's source data.
 
