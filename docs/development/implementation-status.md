@@ -37,19 +37,19 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 
 ## Semantic intelligence workstream (SI)
 
-### Implemented in the current semantic feature branch
-- SI-01 strict Pydantic contracts for episode analysis: attributed interaction events, assertions, visible reasoning observations, decisions, knowledge candidates, open questions, and typed evidence locators.
-- Server-side validation rejects message IDs outside the episode, exact quotations absent from their cited messages, mismatched speaker roles, malformed attachment/experiment locators, and model attempts to mark knowledge as user-confirmed.
-- SI-02 bounded single-episode prompt construction with canonical-order checks, 80-message / 40,000-character episode limits, a 12,000-character per-message limit, credential-like redaction, and no silent truncation.
-- Optional Ollama structured-output support for the episode-analysis schema, restricted to loopback.
-- Local API and React workspace preview for one selected deterministic episode. The preview is schema- and source-validated but **not persisted**; no new semantic database migration is included yet.
+### Implemented
+- SI-01 semantic contracts, typed evidence locators, source membership and exact-span checks, role attribution validation, and candidate lifecycle protections.
+- SI-02 bounded episode prompt, local Ollama structured output, permission gates, and a source-validated preview UI.
+- SI-03 migration `0009_semantic_analysis.sql` adds semantic runs, attributed semantic observations and normalized evidence links; links candidate `knowledge_items` to the run.
+- SI-03 local analysis endpoint can persist a validated episode result transactionally. It stores interaction events, speaker-attributed assertions, reasoning observations, decisions, and knowledge/open-question candidates.
+- SI-03 uses a required `Idempotency-Key` to prevent duplicate semantic runs on retries. The same key cannot be reused for a different episode input.
+- User-facing knowledge items remain `candidate`; observations remain `candidate`. No model output can self-confirm.
 
 ### Remaining limitations
-- Episode boundaries still use the existing deterministic user-turn heuristic. The preview does not claim semantic segmentation or prove that every resulting slice is a coherent topic.
-- Semantic analysis of attachment text is not yet implemented.
-- Preview results, semantic run metadata, interaction observations, and speaker-attributed assertions are not persisted.
-- Cross-conversation consolidation, relationship discovery, archive-wide jobs, and multi-hop reasoning remain unimplemented.
-- The older whole-conversation local-analysis action remains available as a separate existing path.
+- Segmentation still uses the deterministic user-turn boundary heuristic; semantic topic segmentation is not implemented.
+- The prompt currently analyses message text. Attachment-text semantic analysis is not wired into the extractor, although typed attachment evidence is validated at persistence.
+- Archive-wide resumable jobs, cross-conversation synthesis, semantic retrieval/reasoning and adaptive evaluation remain unimplemented.
+- The existing whole-conversation analysis flow remains separate.
 
 ## Not implemented yet
 

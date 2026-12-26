@@ -224,3 +224,31 @@ def test_actor_event_must_not_mix_speakers_in_its_source_references() -> None:
             },
             {"m-user": "user", "m-assistant": "assistant"},
         )
+
+
+def test_decision_observation_has_inferred_default() -> None:
+    decision = DecisionObservation(
+        decision_text="A decision suggestion.",
+        decision_maker_role="assistant",
+        state="proposed",
+        evidence=[EvidenceReference(source_type="message", message_id="m1")],
+    )
+    assert decision.interpretation_class == "inferred"
+
+
+def test_non_message_evidence_cannot_claim_user_or_assistant_speaker() -> None:
+    analysis = EpisodeAnalysisSubmission(
+        episode_summary="Attachment-only claim.",
+        assertions=[SemanticAssertion(
+            assertion_text="A claim about an attachment.",
+            speaker_role="assistant",
+            speech_act="asserted",
+            evidence=[EvidenceReference(
+                source_type="attachment_text",
+                attachment_asset_id="asset-1",
+                attachment_extraction_id="extraction-1",
+            )],
+        )],
+    )
+    with pytest.raises(ValueError, match="cannot be verified without message evidence"):
+        validate_episode_evidence(analysis, {}, {})

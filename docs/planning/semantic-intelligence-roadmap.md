@@ -51,3 +51,17 @@ Split by source conversation, not messages or episodes. Protect a holdout. Targe
 - **SI-01 implemented:** strict Pydantic output contracts, typed evidence locators, source-message membership and exact-span checks, speaker-role checks, and self-confirmation rejection. No database migration was needed for this contract-only slice.
 - **SI-02 implemented as a preview vertical slice:** bounded prompt generation, local Ollama structured output, source/role validation, derivation/strategy permission checks, API endpoint, and React preview UI.
 - **Not yet complete:** semantic episode boundary discovery, persistent/versioned semantic runs and observations, attachment-text semantic analysis, resumable whole-archive orchestration, and cross-conversation synthesis. The current preview deliberately does not persist its output.
+
+
+## Implementation update — SI-03
+
+Semantic results can now be committed transactionally as:
+- a versioned `semantic_runs` row with input/output hashes, schema/prompt/segmentation versions, model label, redaction report, and validation report;
+- a stable episode row and `episode_messages` membership;
+- speaker-attributed `semantic_observations` for interactions, assertions, reasoning and decisions;
+- normalized `semantic_observation_evidence` rows;
+- candidate `knowledge_items` and source-linked `knowledge_evidence`.
+
+The persistence endpoint requires an `Idempotency-Key`. It reuses an existing run for the same key/input and rejects reuse for a different input. The transaction rechecks source derivation and strategy permissions. Model-generated records remain candidates.
+
+Still pending: semantic topic segmentation, attachment text in the analysis prompt, full archive jobs, cross-conversation synthesis, semantic retrieval/reasoning, and user-interaction intelligence views.

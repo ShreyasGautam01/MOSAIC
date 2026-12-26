@@ -523,3 +523,28 @@
 @media (prefers-reduced-motion: reduce) {
   .semantic-preview * { scroll-behavior: auto; }
 }
+
+
+.episode-analysis-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.episode-analysis-actions button {
+  flex: 1 1 170px;
+}
+.semantic-preview-status.is-saved {
+  border-color: #345b4c;
+  background: #17271f;
+  color: #9bcbb0;
+}
+@media (max-width: 620px) {
+  .episode-analysis-actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+  .episode-analysis-actions button {
+    width: 100%;
+  }
+}
