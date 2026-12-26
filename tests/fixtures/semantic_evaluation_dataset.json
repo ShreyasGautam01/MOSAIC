@@ -29,7 +29,10 @@
               "message_id": "synthetic-message-02",
               "exact_span": "Inspect the query plan before adding an index."
             }
-          ]
+          ],
+          "labels": {
+            "speech_act": "proposed"
+          }
         },
         {
           "record_id": "reference-question-01",
@@ -46,7 +49,8 @@
             }
           ],
           "labels": {
-            "interaction_event": "question:procedural"
+            "event_type": "question",
+            "question_category": "procedural"
           }
         }
       ],
