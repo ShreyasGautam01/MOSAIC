@@ -68,14 +68,11 @@ def semantic_input_hash(
             "text_sha256": hashlib.sha256(
                 str(item["extracted_text"]).encode("utf-8")
             ).hexdigest(),
-            "message_ids": sorted(str(value) for value in item["message_ids"]),
+            "message_ids": [str(value) for value in item["message_ids"]],
             "original_name": str(item.get("original_name") or ""),
             "extension": str(item.get("extension") or ""),
         }
-        for item in sorted(
-            attachments or [],
-            key=lambda value: (str(value["asset_id"]), str(value["extraction_id"])),
-        )
+        for item in (attachments or [])
     ]
     payload = {
         "conversation_id": str(conversation["id"]),
@@ -218,7 +215,11 @@ def load_episode_attachment_inputs(
             source_metadata = json.loads(source_row["metadata_json"])
         except (TypeError, json.JSONDecodeError) as exc:
             raise ValueError("Source attachment extraction metadata is invalid") from exc
+        if not isinstance(source_metadata, dict):
+            raise ValueError("Source attachment metadata must be a JSON object")
         extraction_policy = source_metadata.get("attachment_extraction") or {}
+        if not isinstance(extraction_policy, dict):
+            raise ValueError("Source attachment extraction policy must be a JSON object")
         extractor_name = extraction_policy.get("extractor_name")
         extractor_version = extraction_policy.get("extractor_version")
         if not extractor_name or not extractor_version:
@@ -418,7 +419,11 @@ def _resolve_evidence_locators(
             source_metadata = json.loads(source_row["metadata_json"])
         except (TypeError, json.JSONDecodeError) as exc:
             raise ValueError("Attachment extraction policy metadata is invalid") from exc
+        if not isinstance(source_metadata, dict):
+            raise ValueError("Source attachment metadata must be a JSON object")
         extraction_policy = source_metadata.get("attachment_extraction") or {}
+        if not isinstance(extraction_policy, dict):
+            raise ValueError("Source attachment extraction policy must be a JSON object")
         current_extractor_name = extraction_policy.get("extractor_name")
         current_extractor_version = extraction_policy.get("extractor_version")
         if not current_extractor_name or not current_extractor_version:

@@ -68,3 +68,61 @@ def test_semantic_input_hash_includes_attachment_extraction_content_and_identity
 
     assert first != second
     assert first != third
+
+
+def test_semantic_input_hash_preserves_attachment_prompt_order() -> None:
+    conversation = {
+        "id": "conversation-order",
+        "title": "Attachment ordering",
+        "messages": [
+            {
+                "id": "message-1",
+                "sequence_no": 0,
+                "role": "user",
+                "content_text": "Review both attachments.",
+            },
+            {
+                "id": "message-2",
+                "sequence_no": 1,
+                "role": "assistant",
+                "content_text": "I will review them in order.",
+            },
+        ],
+    }
+    episode = {
+        "title": "Attachment ordering",
+        "episode_no": 1,
+        "message_ids": ["message-1", "message-2"],
+    }
+    first = {
+        "asset_id": "asset-a",
+        "extraction_id": "extract-a",
+        "extraction_link_id": "link-a",
+        "extractor_name": "fixture",
+        "extractor_version": "v1",
+        "extraction_status": "extracted",
+        "extracted_text": "First attachment.",
+        "message_ids": ["message-1", "message-2"],
+        "original_name": "a.txt",
+        "extension": ".txt",
+    }
+    second = {
+        **first,
+        "asset_id": "asset-b",
+        "extraction_id": "extract-b",
+        "extraction_link_id": "link-b",
+        "extracted_text": "Second attachment.",
+        "message_ids": ["message-1"],
+        "original_name": "b.txt",
+    }
+
+    forward = semantic_input_hash(conversation, episode, attachments=[first, second])
+    reverse = semantic_input_hash(conversation, episode, attachments=[second, first])
+    reordered_links = semantic_input_hash(
+        conversation,
+        episode,
+        attachments=[{**first, "message_ids": ["message-2", "message-1"]}, second],
+    )
+
+    assert forward != reverse
+    assert forward != reordered_links
