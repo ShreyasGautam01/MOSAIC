@@ -21,8 +21,10 @@ from mosaic.repositories import get_conversation, get_policy_flags
 from mosaic.semantic.contracts import EpisodeAnalysisSubmission, validate_episode_evidence
 from mosaic.semantic.segmentation import segment_messages
 from mosaic.services.semantic_analysis import (
+    PROMPT_VERSION,
     SEGMENTATION_VERSION,
     load_episode_attachment_inputs,
+    semantic_input_hash,
     validate_episode_attachment_evidence,
 )
 
@@ -101,7 +103,7 @@ def load_saved_evaluation_inputs(
                        sr.id,sr.workspace_id,sr.conversation_id,sr.episode_id,
                        sr.schema_version,sr.prompt_version,sr.segmentation_version,
                        sr.extractor_provider,sr.model_label,sr.model_version,
-                       sr.output_hash,sr.output_json,sr.status,
+                       sr.input_hash,sr.output_hash,sr.output_json,sr.status,
                        c.source_artifact_id,s.sha256 AS source_sha256,
                        s.retention_state,s.parse_status,
                        ep.id AS verified_episode_id
@@ -161,23 +163,30 @@ def load_saved_evaluation_inputs(
                     f"Stored semantic output failed its integrity check for case {case.case_id}"
                 )
 
-        if str(run["segmentation_version"]) == SEGMENTATION_VERSION:
-            current_episodes = segment_messages(conversation["messages"])
-            if case.episode_no > len(current_episodes):
-                raise ValueError(
-                    f"Episode number changed for evaluation case {case.case_id}"
-                )
-            current_episode = current_episodes[case.episode_no - 1]
-            current_message_ids = [
-                str(message_id) for message_id in current_episode["message_ids"]
-            ]
-            if (
-                int(current_episode["episode_no"]) != case.episode_no
-                or current_message_ids != case.episode_message_ids
-            ):
-                raise ValueError(
-                    f"Deterministic episode segmentation changed for evaluation case {case.case_id}"
-                )
+        if str(run["segmentation_version"]) != SEGMENTATION_VERSION:
+            raise ValueError(
+                f"Unsupported segmentation version for evaluation case {case.case_id}"
+            )
+        if str(run["prompt_version"]) != PROMPT_VERSION:
+            raise ValueError(
+                f"Unsupported prompt version for evaluation case {case.case_id}"
+            )
+        current_episodes = segment_messages(conversation["messages"])
+        if case.episode_no > len(current_episodes):
+            raise ValueError(
+                f"Episode number changed for evaluation case {case.case_id}"
+            )
+        current_episode = current_episodes[case.episode_no - 1]
+        current_message_ids = [
+            str(message_id) for message_id in current_episode["message_ids"]
+        ]
+        if (
+            int(current_episode["episode_no"]) != case.episode_no
+            or current_message_ids != case.episode_message_ids
+        ):
+            raise ValueError(
+                f"Deterministic episode segmentation changed for evaluation case {case.case_id}"
+            )
 
         message_texts = {
             str(row["id"]): str(row["content_text"])
@@ -209,6 +218,24 @@ def load_saved_evaluation_inputs(
             },
         )
         validate_episode_attachment_evidence(analysis, attachment_inputs)
+        if (
+            analysis.reasoning_observations
+            or any(item.kind == "strategy_observation" for item in analysis.knowledge_items)
+        ) and not policy["allow_strategy_analysis"]:
+            raise PermissionError(
+                f"Current strategy-analysis permission is disabled for evaluation case {case.case_id}"
+            )
+
+        current_input_hash = semantic_input_hash(
+            conversation,
+            current_episode,
+            include_strategies=bool(policy["allow_strategy_analysis"]),
+            attachments=attachment_inputs,
+        )
+        if current_input_hash != str(run["input_hash"]):
+            raise ValueError(
+                f"Semantic source inputs or analysis permissions changed for evaluation case {case.case_id}"
+            )
 
         prediction = prediction_case_from_analysis(
             case_id=case.case_id,
