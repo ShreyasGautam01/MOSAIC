@@ -247,6 +247,7 @@ def test_non_message_evidence_cannot_claim_user_or_assistant_speaker() -> None:
                 source_type="attachment_text",
                 attachment_asset_id="asset-1",
                 attachment_extraction_id="extraction-1",
+                exact_span="A verbatim attachment quotation.",
             )],
         )],
     )
