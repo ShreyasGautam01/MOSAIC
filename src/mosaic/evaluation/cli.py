@@ -219,10 +219,14 @@ def _run_episodes(database_path: Path, *, workspace_id: str, limit: int) -> int:
     eligible_count = 0
     excluded_count = 0
     listed_count = 0
+    policies_by_provider: dict[str, dict[str, bool]] = {}
     print("Eligible local evaluation episodes")
     for row in rows:
         provider = str(row["provider"] or "")
-        policy = get_policy_flags(database, workspace_id, provider)
+        policy = policies_by_provider.get(provider)
+        if policy is None:
+            policy = get_policy_flags(database, workspace_id, provider)
+            policies_by_provider[provider] = policy
         if (
             row["retention_state"] != "retain"
             or row["parse_status"] not in {"complete", "partial"}
@@ -232,15 +236,20 @@ def _run_episodes(database_path: Path, *, workspace_id: str, limit: int) -> int:
             excluded_count += 1
             continue
 
-        eligible_count += 1
         if listed_count >= limit:
+            eligible_count += 1
             continue
         conversation_id = str(row["id"])
         conversation = get_conversation(database, conversation_id)
         if conversation is None or conversation.get("workspace_id") != workspace_id:
             excluded_count += 1
             continue
+        eligible_count += 1
         episodes = segment_messages(conversation["messages"])
+        message_by_id = {
+            str(message["id"]): message
+            for message in conversation["messages"]
+        }
         title = " ".join(str(row["title"] or "Untitled conversation").split())[:100]
         print(
             f"{conversation_id}\t{provider}\t{title}\t"
@@ -248,9 +257,9 @@ def _run_episodes(database_path: Path, *, workspace_id: str, limit: int) -> int:
         )
         for episode in episodes:
             sequences = [
-                int(message["sequence_no"])
-                for message in conversation["messages"]
-                if str(message["id"]) in set(str(value) for value in episode["message_ids"])
+                int(message_by_id[str(message_id)]["sequence_no"])
+                for message_id in episode["message_ids"]
+                if str(message_id) in message_by_id
             ]
             if not sequences:
                 continue
