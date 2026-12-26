@@ -144,6 +144,7 @@ class DecisionObservation(SemanticModel):
     decision_text: str = Field(min_length=1, max_length=2_000)
     decision_maker_role: Role
     state: DecisionState
+    interpretation_class: InterpretationClass = "inferred"
     alternatives: list[str] = Field(default_factory=list, max_length=20)
     rationale: str = Field(default="", max_length=4_000)
     evidence: list[EvidenceReference] = Field(min_length=1, max_length=20)
@@ -228,8 +229,12 @@ def _validate_actor_role(
     *,
     observation_type: str,
 ) -> None:
-    if actor_role == "unknown" or not message_ids:
+    if actor_role == "unknown":
         return
+    if not message_ids:
+        raise ValueError(
+            f"{observation_type} actor role cannot be verified without message evidence"
+        )
     source_roles = {message_roles[message_id] for message_id in message_ids}
     if source_roles != {actor_role}:
         raise ValueError(
