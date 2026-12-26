@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from collections import Counter
 from contextlib import closing
@@ -192,13 +191,13 @@ def _run_workspaces(database_path: Path) -> int:
 
 def _run_prepare(args: argparse.Namespace) -> int:
     database = Database(_database_path(args.database))
+    output = _validate_output_path(args.output, database=database, reports=False)
     selection = load_evaluation_selection(args.selection)
     dataset = prepare_evaluation_dataset(
         database,
         workspace_id=args.workspace_id,
         selection=selection,
     )
-    output = _validate_output_path(args.output, database=database, reports=False)
     _write_private_json(output, dataset.model_dump_json(indent=2))
     _print_dataset_summary(dataset)
     print(f"Private annotation scaffold: {output}")
