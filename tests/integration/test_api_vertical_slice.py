@@ -968,6 +968,18 @@ def test_episode_analysis_requires_strategy_permission(
 
     _import_zip(client, chatgpt_zip)
     conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    permissions = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": True,
+            "allow_attachment_index": False,
+            "allow_derive": True,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert permissions.status_code == 200, permissions.text
     conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
     episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
     assistant_message_id = next(
