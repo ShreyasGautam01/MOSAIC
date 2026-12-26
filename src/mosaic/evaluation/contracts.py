@@ -201,10 +201,11 @@ def validate_case_evidence(
                     )
                 continue
 
-            attachment_id = (
-                evidence.attachment_asset_id,
-                evidence.attachment_extraction_id,
-            )
+            asset_id = evidence.attachment_asset_id
+            extraction_id = evidence.attachment_extraction_id
+            if asset_id is None or extraction_id is None:
+                raise ValueError("Attachment reference is missing its typed locator")
+            attachment_id = (asset_id, extraction_id)
             if attachment_id not in attachment_texts:
                 raise ValueError("Attachment reference does not resolve to an available extraction")
             linked_message_ids = attachment_links.get(attachment_id)
