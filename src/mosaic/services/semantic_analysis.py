@@ -61,6 +61,7 @@ def semantic_input_hash(
         {
             "asset_id": str(item["asset_id"]),
             "extraction_id": str(item["extraction_id"]),
+            "extraction_link_id": str(item["extraction_link_id"]),
             "extractor_name": str(item["extractor_name"]),
             "extractor_version": str(item["extractor_version"]),
             "extraction_status": str(item["extraction_status"]),
@@ -239,6 +240,7 @@ def load_episode_attachment_inputs(
                     r.message_resolution_status,
                     a.original_name,
                     a.extension AS catalog_extension,
+                    l.id AS extraction_link_id,
                     l.extraction_id,
                     l.effective_extension,
                     e.extraction_status,
@@ -311,6 +313,7 @@ def load_episode_attachment_inputs(
             group = {
                 "asset_id": key[0],
                 "extraction_id": key[1],
+                "extraction_link_id": str(row["extraction_link_id"]),
                 "original_name": str(row["original_name"] or "Unnamed attachment"),
                 "extension": str(row["effective_extension"] or row["catalog_extension"] or ""),
                 "extraction_status": str(row["extraction_status"]),
@@ -378,12 +381,18 @@ def _resolve_evidence_locators(
     conversation_id: str,
     source_artifact_id: str | None,
     episode_message_ids: list[str],
+    expected_attachments: list[dict[str, Any]],
     evidence: list[EvidenceReference],
 ) -> dict[int, str]:
+    """Resolve all evidence in one bounded query and recheck the input snapshot."""
+
+    attachment_evidence = [
+        item for item in evidence if item.source_type == "attachment_text"
+    ]
     attachment_links: dict[int, str] = {}
-    if any(item.source_type == "attachment_text" for item in evidence):
-        if source_artifact_id is None:
-            raise ValueError("Attachment evidence requires a source artifact")
+    if attachment_evidence:
+        if source_artifact_id is None or not episode_message_ids:
+            raise ValueError("Attachment evidence requires source artifact and episode provenance")
         source_row = connection.execute(
             """SELECT metadata_json FROM source_artifacts
                WHERE id=? AND workspace_id=?""",
@@ -397,49 +406,94 @@ def _resolve_evidence_locators(
         current_extractor_version = extraction_policy.get("extractor_version")
         if not current_extractor_name or not current_extractor_version:
             raise ValueError("Attachment evidence has no current extraction policy")
-    else:
-        current_extractor_name = None
-        current_extractor_version = None
 
-    message_placeholders = ",".join("?" for _ in episode_message_ids)
-    for item in evidence:
-        if item.source_type == "attachment_text":
-            if not episode_message_ids:
-                raise ValueError("Attachment evidence requires episode message provenance")
-            link = connection.execute(
-                f"""SELECT l.id,e.extracted_text,e.extraction_status
-                   FROM attachment_asset_extractions l
-                   JOIN attachment_extractions e ON e.id=l.extraction_id
-                   JOIN attachment_references r
-                     ON r.workspace_id=l.workspace_id
-                    AND r.source_artifact_id=l.source_artifact_id
-                    AND r.asset_id=l.asset_id
-                   WHERE l.workspace_id=? AND l.source_artifact_id=?
-                     AND l.asset_id=? AND l.extraction_id=?
-                     AND l.extractor_version=?
-                     AND e.extractor_name=? AND e.extractor_version=?
-                     AND r.conversation_id=?
-                     AND r.message_id IN ({message_placeholders})
-                     AND r.asset_resolution_status='resolved'
-                     AND r.message_resolution_status='resolved'""",
-                (
-                    workspace_id,
-                    source_artifact_id,
-                    item.attachment_asset_id,
-                    item.attachment_extraction_id,
-                    current_extractor_version,
-                    current_extractor_name,
-                    current_extractor_version,
-                    conversation_id,
-                    *episode_message_ids,
-                ),
-            ).fetchone()
-            if not link or link["extraction_status"] not in {"extracted", "truncated"}:
+        expected_by_key = {
+            (str(item["asset_id"]), str(item["extraction_id"])): item
+            for item in expected_attachments
+        }
+        cited_keys = {
+            (str(item.attachment_asset_id), str(item.attachment_extraction_id))
+            for item in attachment_evidence
+        }
+        if not cited_keys.issubset(expected_by_key):
+            raise ValueError("Attachment evidence was not part of the validated episode input")
+
+        asset_ids = sorted({asset_id for asset_id, _ in cited_keys})
+        asset_placeholders = ",".join("?" for _ in asset_ids)
+        message_placeholders = ",".join("?" for _ in episode_message_ids)
+        rows = connection.execute(
+            f"""SELECT l.id AS extraction_link_id,l.asset_id,l.extraction_id,
+                       e.extracted_text,e.extraction_status,r.message_id
+                FROM attachment_asset_extractions l
+                JOIN attachment_extractions e ON e.id=l.extraction_id
+                JOIN attachment_references r
+                  ON r.workspace_id=l.workspace_id
+                 AND r.source_artifact_id=l.source_artifact_id
+                 AND r.asset_id=l.asset_id
+                WHERE l.workspace_id=? AND l.source_artifact_id=?
+                  AND l.extractor_version=?
+                  AND e.extractor_name=? AND e.extractor_version=?
+                  AND r.conversation_id=?
+                  AND r.message_id IN ({message_placeholders})
+                  AND r.asset_id IN ({asset_placeholders})
+                  AND r.asset_resolution_status='resolved'
+                  AND r.message_resolution_status='resolved'
+                ORDER BY l.asset_id,r.message_id""",
+            (
+                workspace_id,
+                source_artifact_id,
+                current_extractor_version,
+                current_extractor_name,
+                current_extractor_version,
+                conversation_id,
+                *episode_message_ids,
+                *asset_ids,
+            ),
+        ).fetchall()
+
+        current_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        for row in rows:
+            key = (str(row["asset_id"]), str(row["extraction_id"]))
+            current = current_by_key.get(key)
+            if current is None:
+                current = {
+                    "extraction_link_id": str(row["extraction_link_id"]),
+                    "extracted_text": str(row["extracted_text"]),
+                    "extraction_status": str(row["extraction_status"]),
+                    "message_ids": set(),
+                }
+                current_by_key[key] = current
+            current["message_ids"].add(str(row["message_id"]))
+
+        for key in cited_keys:
+            expected = expected_by_key[key]
+            current = current_by_key.get(key)
+            if current is None or current["extraction_status"] not in {"extracted", "truncated"}:
+                raise ValueError("Attachment evidence no longer resolves to a current extraction")
+            expected_hash = hashlib.sha256(
+                str(expected["extracted_text"]).encode("utf-8")
+            ).hexdigest()
+            current_hash = hashlib.sha256(
+                str(current["extracted_text"]).encode("utf-8")
+            ).hexdigest()
+            if current_hash != expected_hash:
+                raise ValueError("Attachment extraction changed while semantic analysis was running")
+            if current["extraction_link_id"] != str(expected["extraction_link_id"]):
+                raise ValueError("Attachment extraction link changed while semantic analysis was running")
+            if current["message_ids"] != set(str(value) for value in expected["message_ids"]):
+                raise ValueError("Attachment episode-message linkage changed while semantic analysis was running")
+
+        for item in attachment_evidence:
+            key = (str(item.attachment_asset_id), str(item.attachment_extraction_id))
+            current = current_by_key.get(key)
+            if current is None:
                 raise ValueError("Attachment evidence does not resolve to extracted text in this source")
-            if item.exact_span and item.exact_span not in link["extracted_text"]:
+            if not item.exact_span or item.exact_span not in current["extracted_text"]:
                 raise ValueError("Attachment exact_span is not present in the cited extraction")
-            attachment_links[id(item)] = str(link["id"])
-        elif item.source_type == "experiment_result":
+            attachment_links[id(item)] = current["extraction_link_id"]
+
+    for item in evidence:
+        if item.source_type == "experiment_result":
             run = connection.execute(
                 """SELECT er.id
                    FROM experiment_runs er
@@ -450,7 +504,6 @@ def _resolve_evidence_locators(
             if not run:
                 raise ValueError("Experiment evidence does not belong to this workspace")
     return attachment_links
-
 
 def _insert_observation(
     connection: Any,
@@ -534,6 +587,7 @@ def persist_episode_analysis(
     conversation_id: str,
     episode: dict[str, Any],
     analysis: EpisodeAnalysisSubmission,
+    attachments: list[dict[str, Any]],
     idempotency_key: str,
     input_hash: str,
     redaction_report: dict[str, Any],
@@ -614,6 +668,7 @@ def persist_episode_analysis(
             conversation_id=conversation_id,
             source_artifact_id=conversation_row["source_artifact_id"],
             episode_message_ids=message_ids,
+            expected_attachments=attachments,
             evidence=all_evidence,
         )
 

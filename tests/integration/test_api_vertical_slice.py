@@ -1601,3 +1601,70 @@ def test_episode_analysis_rechecks_attachment_episode_link_inside_persistence_tr
     with client.app.state.database.connect() as connection:
         count = connection.execute("SELECT COUNT(*) FROM semantic_runs").fetchone()[0]
     assert count == 0
+
+def test_episode_analysis_rechecks_attachment_text_hash_inside_persistence_transaction(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    import hashlib
+
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
+    user_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "user"
+    )
+    assistant_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "assistant"
+    )
+    _seed_attachment_text(
+        client, conversation_id, user_message_id,
+        asset_id="asset-text-race", extraction_id="extract-text-race",
+        extracted_text="The source document says transaction isolation.",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+
+    async def fake_analyse(settings, prompt):
+        replacement_text = (
+            "The source document says transaction isolation. It changed during analysis."
+        )
+        text_hash = hashlib.sha256(replacement_text.encode("utf-8")).hexdigest()
+        with client.app.state.database.transaction() as connection:
+            connection.execute(
+                """UPDATE attachment_extractions
+                   SET extracted_text=?,text_sha256=?,character_count=?
+                   WHERE id='extract-text-race'""",
+                (replacement_text, text_hash, len(replacement_text)),
+            )
+        return EpisodeAnalysisSubmission(
+            episode_summary="The attachment changes while model inference is running.",
+            assertions=[SemanticAssertion(
+                assertion_text="The attachment defines transaction isolation.",
+                speaker_role="assistant",
+                speech_act="reported",
+                evidence=[
+                    EvidenceReference(source_type="message", message_id=assistant_message_id),
+                    EvidenceReference(
+                        source_type="attachment_text",
+                        attachment_asset_id="asset-text-race",
+                        attachment_extraction_id="extract-text-race",
+                        exact_span="transaction isolation",
+                    ),
+                ],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si04-text-race-0001"},
+    )
+    assert response.status_code == 422
+    assert "changed while semantic analysis was running" in response.json()["detail"].lower()
+    with client.app.state.database.connect() as connection:
+        count = connection.execute("SELECT COUNT(*) FROM semantic_runs").fetchone()[0]
+    assert count == 0

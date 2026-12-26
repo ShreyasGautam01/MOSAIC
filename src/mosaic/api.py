@@ -447,6 +447,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 conversation_id=conversation_id,
                 episode=episode,
                 analysis=analysis,
+                attachments=attachments,
                 idempotency_key=idempotency_key,
                 input_hash=input_hash,
                 redaction_report=redaction_report,
