@@ -83,9 +83,9 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Added typed selection contracts. Each selected case records case ID, conversation ID, deterministic episode number, split and pilot category.
 - Added a read-only preparation service that checks workspace ownership, source retention and parse status, current storage/derivation permission, and resolves exact episode message IDs and source archive fingerprints.
 - The scaffold contains identifiers, hashes, category, split and blank annotation/reviewer fields. It does not contain transcript text and does not mutate SQLite.
-- Added the mosaic-eval-semantic CLI: workspaces, episodes, prepare, validate and split-specific run. Episode inventory displays only IDs and metadata; it never prints source message content.
+- Added the mosaic-eval-semantic CLI: workspaces, episodes, runs, prepare, validate and split-specific run. Episode/run inventories display IDs and metadata only; they never print source message or semantic output content.
 - CLI output is constrained to ignored local data/evaluation/semantic/. Existing output files cannot be overwritten. Reports are JSON exports, not database rows.
-- CLI tests verify private-path restrictions, source-text exclusion, no database mutation, and full saved-run-to-private-report execution.
+- CLI tests verify private-path restrictions, source-text exclusion, no database mutation, full saved-run-to-private-report execution, and read-only episode/run inventories.
 
 ### Remaining limitations
 - The 24-conversation human annotation pilot has not yet been performed. No real-conversation baseline or holdout result exists; provisional targets are not measured results.
@@ -108,7 +108,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 
 ## Validation performed
 
-- GitHub Actions run [51997299390](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51997299390) for EV-01–EV-05 tooling: **198 backend tests passed on each of Python 3.11, 3.12 and 3.13**; focused mypy over 13 evaluation source/test files, Ruff, bytecode compilation, frontend TypeScript typecheck and Vite production build passed. One non-blocking Starlette/httpx TestClient deprecation warning remains.
+- GitHub Actions run [51997816715](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51997816715) for EV-01–EV-05 tooling: **200 backend tests passed on each of Python 3.11, 3.12 and 3.13**; focused mypy over 13 evaluation source/test files, Ruff, bytecode compilation, frontend TypeScript typecheck and Vite production build passed. One non-blocking Starlette/httpx TestClient deprecation warning remains.
 - GitHub Actions run [51995384007](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51995384007) for EV-01–04: **188 backend tests passed on each of Python 3.11, 3.12 and 3.13**; focused mypy, Ruff, bytecode compilation and frontend typecheck/build passed.
 - GitHub Actions run [51994363030](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51994363030) for EV-03: **184 backend tests passed on each of Python 3.11, 3.12 and 3.13**; focused mypy, Ruff, compilation and frontend typecheck/build passed.
 - GitHub Actions run [51968566910](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51968566910) for EV-01–02: **165 backend tests passed on each of Python 3.11, 3.12 and 3.13**; focused mypy, Ruff, compilation and frontend typecheck/build passed.
