@@ -132,6 +132,8 @@ def prediction_case_from_analysis(
         )
 
     for knowledge in parsed.knowledge_items:
+        if knowledge.interpretation_class not in {"explicit", "inferred"}:
+            raise ValueError("Knowledge predictions cannot be user-confirmed")
         add(
             "knowledge_item",
             knowledge.canonical_text,
