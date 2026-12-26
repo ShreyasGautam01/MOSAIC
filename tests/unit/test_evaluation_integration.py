@@ -138,7 +138,19 @@ def test_saved_semantic_run_can_be_evaluated_without_database_mutation(
         source_sha256=source_sha256,
         review_status="reviewed",
         reviewer_ids=["annotator-1"],
-        records=[ReferenceRecord(
+        records=[
+            ReferenceRecord(
+                record_id="reference-summary-1",
+                record_type="episode_summary",
+                content="The assistant recommends inspecting the SQLite query plan.",
+                interpretation_class="inferred",
+                evidence=[ReferenceEvidence(
+                    source_type="message",
+                    message_id=str(first_episode["message_ids"][0]),
+                    exact_span=str(message_by_id[str(first_episode["message_ids"][0])]["content_text"]),
+                )],
+            ),
+            ReferenceRecord(
             record_id="reference-assertion-1",
             record_type="assertion",
             content=exact_statement,
@@ -203,6 +215,7 @@ def test_saved_semantic_run_can_be_evaluated_without_database_mutation(
     assert report.overall.f1 == 1.0
     assert report.evidence_validity.rate == 1.0
     assert report.exact_span_validity.rate == 1.0
+    assert report.evidence_locator_scores.recall == 0.5
     assert report.semantic_run_ids == [semantic_run_id]
     assert before == after
 
