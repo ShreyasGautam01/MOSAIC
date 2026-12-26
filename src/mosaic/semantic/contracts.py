@@ -231,9 +231,9 @@ def _validate_actor_role(
     if actor_role == "unknown" or not message_ids:
         return
     source_roles = {message_roles[message_id] for message_id in message_ids}
-    if actor_role not in source_roles:
+    if source_roles != {actor_role}:
         raise ValueError(
-            f"{observation_type} actor role '{actor_role}' does not match cited source message roles"
+            f"{observation_type} actor role '{actor_role}' does not match all cited source message roles"
         )
 
 

@@ -210,3 +210,17 @@ def test_message_role_map_must_match_episode_message_ids() -> None:
             },
             {"m-user": "user"},
         )
+
+
+def test_actor_event_must_not_mix_speakers_in_its_source_references() -> None:
+    analysis = _valid_analysis()
+    analysis.interaction_observations[0].source_message_ids = ["m-user", "m-assistant"]
+    with pytest.raises(ValueError, match="does not match all cited source message roles"):
+        validate_episode_evidence(
+            analysis,
+            {
+                "m-user": "How should I index a SQLite table?",
+                "m-assistant": "Inspect the query plan before adding an index.",
+            },
+            {"m-user": "user", "m-assistant": "assistant"},
+        )
