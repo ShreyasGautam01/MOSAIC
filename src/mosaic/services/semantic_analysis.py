@@ -17,7 +17,7 @@ from mosaic.semantic.contracts import (
 )
 
 SEGMENTATION_VERSION = "user_turn_boundary_v1"
-PROMPT_VERSION = "episode_semantic_prompt_v1"
+PROMPT_VERSION = "episode_semantic_prompt_v2"
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 
 
