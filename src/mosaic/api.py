@@ -141,7 +141,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Idempotency-Key"],
     )
 
     def workspace_id() -> str:
@@ -365,6 +365,11 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
 
         current_workspace = workspace_id()
         flags = get_policy_flags(database, current_workspace, conversation["provider"])
+        if not flags["allow_store"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Local storage permission is disabled for this source provider",
+            )
         if not flags["allow_derive"]:
             raise HTTPException(
                 status_code=403,
@@ -381,7 +386,9 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             prompt, redaction_report = build_episode_analysis_prompt(
                 conversation, episode, include_strategies=include_strategies
             )
-            input_hash = semantic_input_hash(conversation, episode)
+            input_hash = semantic_input_hash(
+                conversation, episode, include_strategies=include_strategies
+            )
             existing = find_semantic_run_by_idempotency_key(
                 database,
                 workspace_id=current_workspace,
