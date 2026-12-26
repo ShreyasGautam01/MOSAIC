@@ -117,7 +117,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - The same CI run successfully installed frontend dependencies, passed the TypeScript typecheck, and produced a Vite production build.
 - The preparation environment cannot resolve `registry.npmjs.org`, so a frontend `package-lock.json` has not yet been generated. CI success verifies the current install/build, but the transitive dependency graph is not yet pinned for reproducible local installs.
 - GitHub Actions run [50669302436](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50669302436) for the resumable archive-import slice: 46 tests passed on Python 3.11; Python 3.12/3.13 backend jobs and frontend typecheck/build passed.
-- GitHub Actions run [51968394778](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51968394778) for EV-01–02: **165 backend tests passed on each of Python 3.11, 3.12, and 3.13**; focused mypy check, Ruff, bytecode compilation, frontend TypeScript typecheck, and Vite production build passed. One non-blocking Starlette/httpx TestClient deprecation warning remains.
+
 
 - GitHub Actions run [51963643807](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51963643807) for SI-04: Ruff, Python bytecode compilation, **130 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
 - GitHub Actions run [51964739931](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51964739931) for SI-05: Ruff, Python bytecode compilation, **137 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
