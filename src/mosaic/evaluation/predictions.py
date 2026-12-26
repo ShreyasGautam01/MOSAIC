@@ -5,11 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 
-from mosaic.evaluation.contracts import PredictionCase, PredictionRecord
-from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference
+from mosaic.evaluation.contracts import PredictionCase, PredictionRecord, ReferenceRecordType
+from mosaic.schemas import Role
+from mosaic.semantic.contracts import (
+    EpisodeAnalysisSubmission,
+    EvidenceReference,
+    InterpretationClass,
+)
 
 
-def _stable_record_id(record_type: str, ordinal: int) -> str:
+def _stable_record_id(record_type: ReferenceRecordType, ordinal: int) -> str:
     """Return a deterministic ID scoped to one normalized prediction."""
 
     return f"{record_type}:{ordinal:04d}"
@@ -38,7 +43,6 @@ def prediction_case_from_analysis(
     canonical = json.dumps(
         payload,
         ensure_ascii=False,
-        sort_keys=True,
         separators=(",", ":"),
     )
     output_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -46,11 +50,11 @@ def prediction_case_from_analysis(
     counters: dict[str, int] = {}
 
     def add(
-        record_type: str,
+        record_type: ReferenceRecordType,
         content: str,
-        interpretation_class: str,
+        interpretation_class: InterpretationClass,
         *,
-        speaker_role: str | None = None,
+        speaker_role: Role | None = None,
         labels: dict[str, str] | None = None,
         evidence: list[EvidenceReference] | None = None,
         quoted_span: str | None = None,
