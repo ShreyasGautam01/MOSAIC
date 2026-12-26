@@ -278,7 +278,7 @@ def test_invalid_message_locator_is_counted_and_exact_span_is_not_valid() -> Non
     assert result.evidence_locator_scores.false_positive == 1
     assert result.evidence_locator_scores.false_negative == 1
     assert result.evidence_validity.rate == 0.5
-    assert result.exact_span_validity.rate == 0.5
+    assert result.exact_span_validity.rate == 0.0
 
 
 def test_wrong_exact_span_does_not_get_validated_by_semantic_similarity() -> None:
