@@ -5,7 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 
-from mosaic.evaluation.contracts import PredictionCase, PredictionRecord, ReferenceRecordType
+from mosaic.evaluation.contracts import (
+    PredictionCase,
+    PredictionRecord,
+    ReferenceRecordType,
+)
 from mosaic.schemas import Role
 from mosaic.semantic.contracts import (
     EpisodeAnalysisSubmission,
@@ -40,11 +44,7 @@ def prediction_case_from_analysis(
 
     parsed = EpisodeAnalysisSubmission.model_validate(analysis)
     payload = parsed.model_dump(mode="json")
-    canonical = json.dumps(
-        payload,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     output_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     records: list[PredictionRecord] = []
     counters: dict[str, int] = {}
@@ -82,76 +82,76 @@ def prediction_case_from_analysis(
     for topic in parsed.topic_labels:
         add("topic_label", topic, "inferred", labels={"topic": topic})
 
-    for item in parsed.interaction_observations:
-        labels = {"event_type": item.event_type}
-        if item.question_category is not None:
-            labels["question_category"] = item.question_category
+    for interaction in parsed.interaction_observations:
+        labels: dict[str, str] = {"event_type": interaction.event_type}
+        if interaction.question_category is not None:
+            labels["question_category"] = interaction.question_category
         add(
             "interaction_observation",
-            item.summary,
-            item.interpretation_class,
-            speaker_role=item.actor_role,
+            interaction.summary,
+            interaction.interpretation_class,
+            speaker_role=interaction.actor_role,
             labels=labels,
             evidence=[
                 EvidenceReference(source_type="message", message_id=message_id)
-                for message_id in item.source_message_ids
+                for message_id in interaction.source_message_ids
             ],
         )
 
-    for item in parsed.assertions:
+    for assertion in parsed.assertions:
         add(
             "assertion",
-            item.assertion_text,
-            item.interpretation_class,
-            speaker_role=item.speaker_role,
-            labels={"speech_act": item.speech_act},
-            evidence=item.evidence,
+            assertion.assertion_text,
+            assertion.interpretation_class,
+            speaker_role=assertion.speaker_role,
+            labels={"speech_act": assertion.speech_act},
+            evidence=assertion.evidence,
         )
 
-    for item in parsed.reasoning_observations:
+    for reasoning in parsed.reasoning_observations:
         add(
             "reasoning_observation",
-            item.observation,
-            item.interpretation_class,
-            speaker_role=item.actor_role,
+            reasoning.observation,
+            reasoning.interpretation_class,
+            speaker_role=reasoning.actor_role,
             labels={
-                "behaviour": item.behaviour,
-                "outcome_assessment": item.outcome_assessment,
+                "behaviour": reasoning.behaviour,
+                "outcome_assessment": reasoning.outcome_assessment,
             },
-            evidence=item.evidence,
+            evidence=reasoning.evidence,
         )
 
-    for item in parsed.decisions:
+    for decision in parsed.decisions:
         add(
             "decision",
-            item.decision_text,
-            item.interpretation_class,
-            speaker_role=item.decision_maker_role,
-            labels={"decision_state": item.state},
-            evidence=item.evidence,
+            decision.decision_text,
+            decision.interpretation_class,
+            speaker_role=decision.decision_maker_role,
+            labels={"decision_state": decision.state},
+            evidence=decision.evidence,
         )
 
-    for item in parsed.knowledge_items:
+    for knowledge in parsed.knowledge_items:
         add(
             "knowledge_item",
-            item.canonical_text,
-            item.interpretation_class,
-            labels={"kind": item.kind, "scope": item.scope},
+            knowledge.canonical_text,
+            knowledge.interpretation_class,
+            labels={"kind": knowledge.kind, "scope": knowledge.scope},
             evidence=[
                 EvidenceReference(source_type="message", message_id=message_id)
-                for message_id in item.source_message_ids
+                for message_id in knowledge.source_message_ids
             ],
-            quoted_span=item.exact_span,
+            quoted_span=knowledge.exact_span,
         )
 
-    for item in parsed.open_questions:
+    for question in parsed.open_questions:
         add(
             "open_question",
-            item.question_text,
-            item.interpretation_class,
+            question.question_text,
+            question.interpretation_class,
             evidence=[
                 EvidenceReference(source_type="message", message_id=message_id)
-                for message_id in item.source_message_ids
+                for message_id in question.source_message_ids
             ],
         )
 
