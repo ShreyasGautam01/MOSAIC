@@ -151,18 +151,19 @@ def test_saved_semantic_run_can_be_evaluated_without_database_mutation(
                 )],
             ),
             ReferenceRecord(
-            record_id="reference-assertion-1",
-            record_type="assertion",
-            content=exact_statement,
-            interpretation_class="explicit",
-            speaker_role="assistant",
-            labels={"speech_act": "proposed"},
-            evidence=[ReferenceEvidence(
-                source_type="message",
-                message_id=assistant_message_id,
-                exact_span=exact_statement,
-            )],
-        )],
+                record_id="reference-assertion-1",
+                record_type="assertion",
+                content=exact_statement,
+                interpretation_class="explicit",
+                speaker_role="assistant",
+                labels={"speech_act": "proposed"},
+                evidence=[ReferenceEvidence(
+                    source_type="message",
+                    message_id=assistant_message_id,
+                    exact_span=exact_statement,
+                )],
+            ),
+        ],
     )
     dataset = EvaluationDataset(
         dataset_id="saved-run-integration",
@@ -186,10 +187,16 @@ def test_saved_semantic_run_can_be_evaluated_without_database_mutation(
         review_protocol_version="1.0",
         reviewer_ids=["reviewer-1", "reviewer-2"],
         review_complete=True,
-        matches=[RecordMatch(
-            reference_record_id="reference-assertion-1",
-            prediction_id="assertion:0001",
-        )],
+        matches=[
+            RecordMatch(
+                reference_record_id="reference-summary-1",
+                prediction_id="episode_summary:0001",
+            ),
+            RecordMatch(
+                reference_record_id="reference-assertion-1",
+                prediction_id="assertion:0001",
+            ),
+        ],
     )
 
     before = _database_counts(database)
