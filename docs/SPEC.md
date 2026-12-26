@@ -9,9 +9,9 @@
 
 ## 1. Product definition
 
-Mosaic is a **local-first, provider-independent intelligence layer** that helps one user understand, preserve, connect, and reuse the knowledge contained in conversations with multiple consumer AI systems. It transforms imported or user-pasted conversations into source-linked knowledge, observable problem-solving strategies, decisions, evidence, and reusable procedures. It also prepares context handoffs between ordinary consumer chat interfaces and learns—through validated outcomes—which knowledge and procedures are useful in which circumstances.
+Mosaic is a **local-first, provider-independent semantic intelligence system** that builds and maintains an evolving, evidence-grounded understanding of the user's permitted conversations with multiple AI systems. It preserves source interactions and derives a shared semantic representation of their topics, intents, concepts, assertions, assumptions, questions, corrections, reasoning behaviours, decisions, procedures, evidence, and outcomes. Mosaic connects that representation across conversations and time, then applies retrieval, synthesis, analysis, and validated adaptation to new problems. It also supports user-mediated context handoffs between ordinary consumer chat interfaces.
 
-Mosaic is not another foundation model, a model marketplace, an API-based model router, or an autonomous browser agent. Its core asset is a user-controlled semantic knowledge base and the evaluation history attached to it.
+Mosaic is not another foundation model, a model marketplace, an API-based model router, or an autonomous browser agent. Its core asset is a user-controlled semantic model linking source interactions to derived knowledge, relationships, interpretations, evaluation history, and reusable procedures.
 
 ### 1.1 Product promise
 
@@ -24,6 +24,9 @@ A user should be able to:
 5. Prepare a relevant, compact context packet for another AI's normal chat interface.
 6. bring the response back, compare it with prior work, and update the knowledge base.
 7. Experiment with proposed methods against baselines and only promote improvements that pass defined gates.
+8. Process the archive through bounded, resumable stages and connect meaning across conversations without flattening source context or attribution.
+9. Ask complex questions over the integrated archive and receive evidence-backed synthesis that preserves disagreement, uncertainty, and temporal changes.
+10. Understand observable interaction patterns—including question intent, corrections, reasoning behaviours, and development—without claiming access to hidden cognition or inferring unsupported personal traits.
 
 ### 1.2 Architectural decisions already selected
 
@@ -50,6 +53,11 @@ A user should be able to:
 - **Learning event:** An auditable event that proposes, validates, rejects, updates, or retires knowledge or a procedure.
 - **Personal scope:** Knowledge that is tied to the user's projects, preferences, history, or private context.
 - **General scope:** Knowledge or a procedure that appears transferable beyond one personal episode. In MVP it remains inside that user's private library; it is not publicly shared.
+- **Interaction event:** An observable event in a conversation, such as a question, response, clarification, correction, challenge, decision, attempt, or reported result.
+- **Semantic assertion:** A proposition attributed to a specific speaker and supported by one or more source references. Recording an assertion does not establish that it is true.
+- **Semantic relationship:** A typed, evidence-backed connection between semantic records, such as supports, challenges, qualifies, contradicts, depends on, or supersedes.
+- **Semantic run:** A versioned execution of segmentation or interpretation over a bounded source unit, with input identity, parser/schema/prompt/model versions, status, and output references.
+- **Interaction observation:** A source-grounded interpretation of visible interaction or reasoning behaviour. It is not a reconstruction of hidden chain-of-thought.
 
 ---
 
@@ -100,6 +108,14 @@ Each observation must be labelled as one of:
 
 Mosaic records a **visible strategy and its outcome**, not a claim about what the external model internally thought.
 
+### 2.3 Unified semantic understanding
+
+Mosaic must maintain one shared semantic representation for all supported intelligence capabilities. It must distinguish original source events from model interpretations, reusable knowledge, evidence, and later user or experiment adjudication. It must preserve who said or did what, the context and time in which it occurred, and whether an interpretation is explicit or inferred.
+
+The representation is hierarchical: source artifact → conversation → episode → interaction/semantic records → cross-conversation relationships → reviewed integrated knowledge. Archive-wide analysis must process bounded units and consolidate their outputs; it must not stuff the complete archive into one model prompt.
+
+Question analysis, communication analysis, visible reasoning analysis, recurring-error analysis, and user-development insights are derived views over the same attributed interaction and outcome records. They are not a language-only product, a fixed user profile, a personality assessment, or a claim about hidden mental processes. An isolated mistake is not proof of a persistent weakness, and lack of evidence is not evidence of inability.
+
 ---
 
 ## 3. Goals, non-goals, and release boundaries
@@ -119,6 +135,14 @@ Mosaic records a **visible strategy and its outcome**, not a claim about what th
 **G6 — Independence and portability.** Keep canonical knowledge, source references, evaluation results, and procedures provider-independent and exportable.
 
 **G7 — Lightweight operation.** Avoid mandatory cloud services, paid APIs, distributed infrastructure, and large vector databases.
+
+**G8 — Unified semantic understanding.** Maintain a source-grounded semantic representation that preserves interaction events, speaker-attributed assertions, context, evidence, decisions, outcomes, relationships, and temporal evolution across the permitted archive.
+
+**G9 — Cross-conversation intelligence.** Discover and review semantic relationships, corroboration, qualification, contradictions, supersession, recurring patterns, and transferable procedures across conversations without silently merging or erasing disagreement.
+
+**G10 — Evidence-backed reasoning over memory.** Answer complex questions by retrieving and traversing relevant semantic records, considering context and time, and citing the source evidence that supports the synthesis.
+
+**G11 — Interaction understanding.** Analyse observable user and assistant interaction patterns—including question intent, formulation, corrections, reasoning behaviours, recurring errors, and demonstrated development—with explicit attribution, uncertainty, and user review.
 
 ### 3.2 Explicit non-goals for MVP
 
@@ -241,6 +265,14 @@ Initial adapters target the documented export routes currently offered by the pr
 | SEM-10 | P1 | Cross-conversation consolidation | Similar items are suggested for merge with source lineage preserved |
 | SEM-11 | P1 | Knowledge contradiction detection | Conflicts are surfaced with comparison and source evidence |
 | SEM-12 | P1 | Re-analysis with new pipeline version | Old extraction remains auditable; re-analysis is a new version |
+| SEM-13 | P0 | Represent interaction events and speaker-attributed assertions separately from reusable knowledge | User/assistant attribution is explicit; assertions are not presented as verified facts |
+| SEM-14 | P0 | Extract episode intent, context, questions, clarifications, corrections, reasoning observations, decisions, and outcomes | Bounded Pydantic output links every observation to valid source evidence |
+| SEM-15 | P0 | Validate message membership and exact evidence spans server-side | Unknown message IDs and quotations absent from cited messages are rejected before persistence |
+| SEM-16 | P1 | Analyse extracted attachment text as typed source evidence | Asset/extraction identity and source permissions are verified; unsupported modalities remain explicit |
+| SEM-17 | P1 | Preserve semantic run, schema, prompt, model, parser, and input versions | Re-analysis is reproducible and does not overwrite reviewed history |
+| SEM-18 | P1 | Build cross-conversation synthesis and temporal relationship candidates | Duplicate, support, challenge, qualification, contradiction, and supersession candidates retain lineage |
+| SEM-19 | P1 | Support multi-hop semantic retrieval and evidence-backed synthesis | Answers cite source records and preserve unresolved conflicts and uncertainty |
+| SEM-20 | P1 | Derive interaction and user-development insights from attributed events and outcomes | User/assistant errors are distinguished; repeated-pattern claims show recurrence and evidence |
 
 ### 5.3 Knowledge management and retrieval
 
@@ -256,6 +288,10 @@ Initial adapters target the documented export routes currently offered by the pr
 | KNO-08 | P1 | Suggest semantic relationships across concepts and methods | Suggestions are reviewable; no silent graph mutation |
 | KNO-09 | P1 | Optional embeddings | Only after retrieval benchmark shows material value over FTS5 + metadata |
 | KNO-10 | P1 | Deletion dependency resolution | Source deletion invalidates/retracts dependent records according to policy |
+| KNO-11 | P1 | Preserve semantic relationships with evidence and lifecycle | Candidate/confirmed/rejected relations retain source lineage and review history |
+| KNO-12 | P1 | Preserve temporal evolution and superseded knowledge | Earlier and later decisions remain inspectable; active state does not erase history |
+| KNO-13 | P1 | Provide evidence-backed cross-conversation synthesis | Each synthesis claim resolves to source records and exposes disagreement and uncertainty |
+| KNO-14 | P1 | Provide inspectable interaction insights as views over the shared model | Observations are attributed, contextual, time-aware, and user-correctable |
 
 ### 5.4 Cross-model coordination
 
@@ -900,7 +936,7 @@ A feature is not complete when its UI appears to work. It is complete only when:
 
 The first implementation slice should be deliberately narrow:
 
-**Import one ChatGPT export fixture → canonicalise messages → analyse one conversation → extract five typed knowledge items with exact message citations → display the report → edit/confirm one item → search and retrieve it after application restart.**
+**Import a supported ChatGPT export fixture → canonicalise messages → segment one representative conversation into episodes → produce a versioned episode analysis containing interaction observations, attributed assertions, reasoning observations, decisions, knowledge candidates, and open questions → validate every message ID and exact span → display the report with source navigation → review a candidate → restart and verify persistence.**
 
 Do not begin with all three adapters, a knowledge graph visualisation, a browser extension, autonomous experiments, or multi-model UI. Prove the end-to-end data contract and evidence integrity first. Then add the Claude and Gemini adapters using the same interface.
 

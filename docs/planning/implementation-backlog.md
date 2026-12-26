@@ -297,6 +297,68 @@ The backlog is ordered by dependency and risk reduction. Build vertical slices t
 
 ---
 
+## Semantic intelligence workstream (SI)
+
+This workstream extends MOS-030–MOS-065. It orders implementation by dependency and retains the project's local-first, policy, provenance, and candidate-first invariants.
+
+### SI-001: Semantic contracts and evidence validation
+- Define strict Pydantic output for bounded episodes: interaction events, speaker-attributed assertions, visible reasoning observations, decisions, knowledge candidates, and open questions.
+- Define typed evidence locators for messages, extracted attachment text, and experiment results.
+- Validate message IDs against the episode and exact quotations against cited source text before persistence.
+- Keep derived IDs, permissions, review states, and promotion decisions server-owned.
+- **Acceptance:** Tests reject unknown fields, malformed locators, duplicate IDs, fabricated references, and unsupported exact spans.
+
+### SI-002: Bounded episode interpretation
+- Extend deterministic segmentation beyond user-turn boundaries while retaining order and complete source-message coverage.
+- Implement staged episode analysis with deterministic preprocessing and an optional local-model adapter.
+- Preserve intent, context, assumptions, question/response sequence, corrections, decisions, reasoning observations, outcomes, and open questions.
+- **Acceptance:** Annotated conversations produce source-grounded reports; unavailable or malformed inference fails safely.
+
+### SI-003: Semantic persistence and run provenance
+- Map new semantic objects to existing schema before adding tables.
+- Add migrations only for concepts that cannot be represented safely by existing entities.
+- Record input hashes, prompt/schema/parser/model versions, statuses, and output references.
+- Persist one episode result and its evidence transactionally and idempotently.
+- **Acceptance:** Crash/retry and re-analysis tests preserve reviewed versions and produce no partial or duplicate writes.
+
+### SI-004: Attachment-text semantic evidence
+- Link extracted text to asset, extraction, source artifact, and originating message when available.
+- Check storage and derivation permissions independently from attachment-indexing permission.
+- Keep unsupported image/audio/video content explicitly unsupported.
+- **Acceptance:** Attachment-derived records trace to exact extraction/source and reject workspace, asset, extraction, or permission mismatches.
+
+### SI-005: Resumable archive-analysis orchestration
+- Extend the existing local job architecture; do not introduce a distributed queue.
+- Process bounded conversations and episodes with checkpoints, retries, cancellation, progress, and idempotency.
+- Support pilot, selected-scope, and full-archive runs with versioned configuration.
+- **Acceptance:** Kill/restart tests resume from the last committed unit without losing or duplicating outputs.
+
+### SI-006: Cross-conversation synthesis
+- Generate candidate duplicate, related, supports, challenges, qualifies, contradicts, depends-on, and supersedes relationships.
+- Consider speaker, source independence, time, scope, preconditions, and context.
+- Preserve conflicts and historical versions; never merge solely on text or embedding similarity.
+- **Acceptance:** Adjudicated benchmark reports relation quality and false-merge rate; no silent merges.
+
+### SI-007: Semantic retrieval and reasoning
+- Combine FTS5, metadata, evidence status, time, scope, and typed relation traversal.
+- Add embeddings only if benchmarks show a material gain over SQLite retrieval.
+- Produce answer-level citations and disclose disagreement and unsupported inference.
+- **Acceptance:** Multi-conversation questions receive relevant, traceable answers without hiding conflicts.
+
+### SI-008: Interaction and user-development intelligence
+- Derive question intent/category, formulation patterns, visible reasoning, corrections, and recurring errors from attributed interactions.
+- Separate user-originated and assistant-originated errors; distinguish isolated events from repeated patterns.
+- Present evidence, recurrence, context, uncertainty, and user correction controls.
+- **Acceptance:** Attribution and recurrence benchmarks pass; no fixed language, personality, or intelligence score is inferred from transcript style.
+
+### SI-009: Evaluation and adaptation
+- Compare baseline, approved-knowledge-assisted, and knowledge-plus-validated-procedure modes on comparable tasks.
+- Use protected holdout tasks and stable evaluators.
+- Promote procedures only through auditable, reversible gates.
+- **Acceptance:** Learning claims have reproducible evaluation reports; inconclusive results remain inconclusive.
+
+---
+
 ## Suggested milestones
 
 | Milestone | Scope | Exit evidence |
