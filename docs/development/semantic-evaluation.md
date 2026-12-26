@@ -322,8 +322,8 @@ Install the editable project with development dependencies:
 List existing local workspaces without creating a workspace or changing the database:
 
     mosaic-eval-semantic workspaces --database .\data\mosaic.sqlite3
-mosaic-eval-semantic episodes --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --limit 100
-mosaic-eval-semantic runs --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --limit 100
+    mosaic-eval-semantic episodes --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --limit 100
+    mosaic-eval-semantic runs --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --limit 100
 
 Create a selection manifest under the ignored local data directory. Do not put conversation text in this file. A selection record contains a case ID, conversation ID, episode number, split and pilot category.
 
