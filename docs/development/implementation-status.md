@@ -35,21 +35,47 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Objective response provider attribution is derived from the prepared context packet, not a client field; destination and source-transfer policies are rechecked before response persistence, and each session accepts one response.
 - React UI for Overview, Import, Conversations, Knowledge review, message/attachment search, and ChatGPT full-text indexing permissions.
 
+## Semantic intelligence workstream (SI)
+
+### Implemented
+- SI-01 semantic contracts, typed evidence locators, source membership and exact-span checks, role attribution validation, and candidate lifecycle protections.
+- SI-02 bounded episode prompt, local Ollama structured output, permission gates, and a source-validated preview UI.
+- SI-03 migration `0009_semantic_analysis.sql` adds semantic runs, attributed semantic observations and normalized evidence links; links candidate `knowledge_items` to the run.
+- SI-03 local analysis endpoint can persist a validated episode result transactionally. It stores interaction events, speaker-attributed assertions, reasoning observations, decisions, and knowledge/open-question candidates.
+- SI-03 uses a required `Idempotency-Key` to prevent duplicate semantic runs on retries. The same key cannot be reused for a different episode input.
+- User-facing knowledge items remain `candidate`; observations remain `candidate`. No model output can self-confirm.
+- SI-04 supplies bounded, redacted extracted attachment text to episode analysis only when resolved relationship records link it to a selected episode message. Attachment evidence uses asset/extraction IDs and exact quotations.
+- The current extractor version, extraction-link identity, extracted-text hash, and full episode-message relationship set are rechecked inside the persistence transaction. Attachment FTS permission is not required for semantic derivation.
+
+- SI-05 adds the foreground `mosaic-analyse-chatgpt` CLI. It reuses SQLite `processing_jobs`, snapshots the source conversation manifest, and checkpoints each episode after its semantic run is durable.
+- The job uses deterministic per-episode idempotency keys. A crash after persistence but before checkpoint replays the existing run and does not duplicate model inference or semantic records.
+- It supports bounded batches (`--max-episodes`), Ctrl+C cancellation, retries from the last committed episode, and a stale-worker lease. It requires an explicit confirmation flag, source storage/derivation permissions, and a configured loopback Ollama model.
+
+### Remaining limitations
+- Segmentation still uses the deterministic user-turn boundary heuristic; semantic topic segmentation is not implemented.
+- Attachment text can now support semantic observations and assertions. Creating knowledge candidates whose primary provenance is attachment text, semantic topic segmentation, and attachment-derived retrieval remain future work.
+- Archive-wide resumable jobs, cross-conversation synthesis, semantic retrieval/reasoning and adaptive evaluation remain unimplemented.
+- The existing whole-conversation analysis flow remains separate.
+
 ## Not implemented yet
 
 - Claude and Gemini export adapters. These require real, redacted, versioned fixtures before claims of support.
 - Browser-based large-file upload, API job polling, background worker lifecycle, and import-progress UI; the current resumable import path is a local CLI.
 - Standalone attachment blob storage and physical payload extraction; current attachment bytes remain inside the retained source ZIP.
-- Semantic processing of extracted attachment text, embeddings and knowledge candidate generation; current attachment search is lexical FTS5 only.
+- Attachment-derived knowledge candidates, embeddings and semantic retrieval; current attachment search remains lexical FTS5 only.
 - Dependency-aware source deletion and full data-retention UI.
 - Semantic embeddings, vector retrieval, knowledge graph relationship suggestions, and cross-conversation consolidation.
-- Rich episode-level analysis, disagreement resolution, strategy comparison, and model performance ledger.
+- Semantic segmentation beyond the user-turn heuristic, disagreement resolution, strategy comparison, and model performance ledger.
 - Objectives and parallel/sequential/adversarial coordination UI.
 - Experiment design/runner, benchmark suite management, and evidence-gated procedure promotion.
 - Browser companion. No provider page scraping, DOM access, cookies, auto-fill, or auto-submit is included.
 - Encrypted backup/export, Windows installer, and end-user recovery workflow.
 
 ## Validation performed
+
+- GitHub Actions run [51963643807](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51963643807) for SI-04: Ruff, Python bytecode compilation, **130 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
+- GitHub Actions run [51964739931](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51964739931) for SI-05: Ruff, Python bytecode compilation, **137 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
+- Both CI runs reported one non-blocking Starlette/httpx TestClient deprecation warning.
 - GitHub Actions run [50674861943](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50674861943): attachment full-text search backend passed **72 tests** on Python 3.11, 3.12 and 3.13; Ruff, compilation, frontend typecheck and build passed.
 
 - Local backend pytest suite: **34 passed**.

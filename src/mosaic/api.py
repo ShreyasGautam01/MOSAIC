@@ -7,7 +7,7 @@ import logging
 from contextlib import asynccontextmanager, closing
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -42,7 +42,13 @@ from mosaic.schemas import (
     ProviderPolicyReviewRequest,
 )
 from mosaic.semantic.assisted import build_analysis_prompt
-from mosaic.semantic.ollama import LocalModelUnavailable, analyse_with_ollama
+from mosaic.semantic.contracts import validate_episode_evidence
+from mosaic.semantic.episode_analysis import build_episode_analysis_prompt
+from mosaic.semantic.ollama import (
+    LocalModelUnavailable,
+    analyse_episode_with_ollama,
+    analyse_with_ollama,
+)
 from mosaic.semantic.segmentation import segment_messages
 from mosaic.services.coordination import (
     CoordinationRejected,
@@ -51,6 +57,14 @@ from mosaic.services.coordination import (
     save_model_response,
 )
 from mosaic.services.imports import ImportRejected, execute_import
+from mosaic.services.semantic_analysis import (
+    IdempotencyConflict,
+    find_semantic_run_by_idempotency_key,
+    load_episode_attachment_inputs,
+    persist_episode_analysis,
+    semantic_input_hash,
+    validate_episode_attachment_evidence,
+)
 
 logger = logging.getLogger("mosaic")
 
@@ -129,7 +143,7 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
         allow_origins=list(settings.cors_origins),
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Idempotency-Key"],
     )
 
     def workspace_id() -> str:
@@ -276,6 +290,181 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             "semantic_analysis": "not_run",
             "note": "Episode boundaries are deterministic. No LLM-generated summary is implied.",
         }
+
+    @app.post("/api/v1/conversations/{conversation_id}/episodes/{episode_no}/analysis-preview")
+    async def episode_analysis_preview(conversation_id: str, episode_no: int) -> dict[str, Any]:
+        conversation = get_conversation(database, conversation_id)
+        if not conversation or conversation["workspace_id"] != workspace_id():
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if episode_no < 1:
+            raise HTTPException(status_code=400, detail="episode_no must be positive")
+
+        flags = get_policy_flags(database, workspace_id(), conversation["provider"])
+        if not flags["allow_derive"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Semantic analysis is disabled for this source provider",
+            )
+
+        episodes = segment_messages(conversation["messages"])
+        if episode_no > len(episodes):
+            raise HTTPException(status_code=404, detail="Episode not found")
+        episode = episodes[episode_no - 1]
+        include_strategies = bool(flags["allow_strategy_analysis"])
+
+        try:
+            attachments, attachment_source_report = load_episode_attachment_inputs(
+                database,
+                workspace_id=workspace_id(),
+                conversation=conversation,
+                episode=episode,
+            )
+            prompt, redaction_report = build_episode_analysis_prompt(
+                conversation,
+                episode,
+                include_strategies=include_strategies,
+                attachments=attachments,
+            )
+            redaction_report["attachment_source_report"] = attachment_source_report
+            analysis = await analyse_episode_with_ollama(settings, prompt)
+            episode_message_ids = set(episode["message_ids"])
+            episode_messages = [
+                message for message in conversation["messages"]
+                if message["id"] in episode_message_ids
+            ]
+            message_contents = {
+                message["id"]: message["content_text"] for message in episode_messages
+            }
+            message_roles = {
+                message["id"]: message["role"] for message in episode_messages
+            }
+            validate_episode_evidence(analysis, message_contents, message_roles)
+            validate_episode_attachment_evidence(analysis, attachments)
+            if not include_strategies and analysis.reasoning_observations:
+                raise ValueError(
+                    "Local model returned reasoning observations while strategy analysis is disabled"
+                )
+        except LocalModelUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        return {
+            "conversation_id": conversation_id,
+            "episode_no": episode_no,
+            "analysis_provider": "local",
+            "preview_only": True,
+            "analysis": analysis.model_dump(mode="json"),
+            "redaction_report": redaction_report,
+            "notice": (
+                "This analysis preview passed schema and source validation but is not persisted. "
+                "Use the explicit Analyse & save candidates action to commit a versioned run."
+            ),
+        }
+
+    @app.post("/api/v1/conversations/{conversation_id}/episodes/{episode_no}/analysis")
+    async def persist_episode_analysis_route(
+        conversation_id: str,
+        episode_no: int,
+        idempotency_key: Annotated[
+            str, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+        ],
+    ) -> dict[str, Any]:
+        conversation = get_conversation(database, conversation_id)
+        if not conversation or conversation["workspace_id"] != workspace_id():
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if episode_no < 1:
+            raise HTTPException(status_code=400, detail="episode_no must be positive")
+
+        current_workspace = workspace_id()
+        flags = get_policy_flags(database, current_workspace, conversation["provider"])
+        if not flags["allow_store"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Local storage permission is disabled for this source provider",
+            )
+        if not flags["allow_derive"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Semantic analysis is disabled for this source provider",
+            )
+
+        episodes = segment_messages(conversation["messages"])
+        if episode_no > len(episodes):
+            raise HTTPException(status_code=404, detail="Episode not found")
+        episode = episodes[episode_no - 1]
+        include_strategies = bool(flags["allow_strategy_analysis"])
+
+        try:
+            attachments, attachment_source_report = load_episode_attachment_inputs(
+                database,
+                workspace_id=current_workspace,
+                conversation=conversation,
+                episode=episode,
+            )
+            prompt, redaction_report = build_episode_analysis_prompt(
+                conversation,
+                episode,
+                include_strategies=include_strategies,
+                attachments=attachments,
+            )
+            redaction_report["attachment_source_report"] = attachment_source_report
+            input_hash = semantic_input_hash(
+                conversation,
+                episode,
+                include_strategies=include_strategies,
+                attachments=attachments,
+            )
+            existing = find_semantic_run_by_idempotency_key(
+                database,
+                workspace_id=current_workspace,
+                idempotency_key=idempotency_key,
+                input_hash=input_hash,
+            )
+            if existing is not None:
+                existing["episode_no"] = episode_no
+                return existing
+
+            analysis = await analyse_episode_with_ollama(settings, prompt)
+            episode_message_ids = set(str(value) for value in episode["message_ids"])
+            episode_messages = [
+                message for message in conversation["messages"]
+                if str(message["id"]) in episode_message_ids
+            ]
+            message_contents = {
+                str(message["id"]): str(message["content_text"]) for message in episode_messages
+            }
+            message_roles = {
+                str(message["id"]): str(message["role"]) for message in episode_messages
+            }
+            validate_episode_evidence(analysis, message_contents, message_roles)
+            validate_episode_attachment_evidence(analysis, attachments)
+            result = persist_episode_analysis(
+                database,
+                workspace_id=current_workspace,
+                conversation_id=conversation_id,
+                episode=episode,
+                analysis=analysis,
+                attachments=attachments,
+                idempotency_key=idempotency_key,
+                input_hash=input_hash,
+                redaction_report=redaction_report,
+                model_label=settings.ollama_model,
+            )
+            result["episode_no"] = episode_no
+            return result
+        except LocalModelUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except IdempotencyConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/v1/search")
     def search(q: str, limit: int = 30) -> list[dict[str, Any]]:

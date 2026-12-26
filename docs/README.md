@@ -1,11 +1,12 @@
 # Mosaic specification package
 
-Mosaic is a local-first, cross-model intelligence and adaptive knowledge system. This package defines the implementation baseline; it does **not** contain a working application yet.
+Mosaic is a local-first, cross-model semantic intelligence and adaptive knowledge system. The repository contains an early working application; see [implementation status](development/implementation-status.md) for verified behaviour and limitations.
 
 ## Documents
 
 - [`SPEC.md`](SPEC.md) — authoritative product and system specification.
 - [`architecture/system.mmd`](architecture/system.mmd) — Mermaid system architecture diagram.
+- [`architecture/semantic-model.md`](architecture/semantic-model.md) — shared semantic representation, evidence rules, and processing pipeline.
 - [`architecture/component-map.md`](architecture/component-map.md) — module responsibilities and dependency rules.
 - [`database/schema.sql`](database/schema.sql) — initial SQLite reference schema.
 - [`database/data-dictionary.md`](database/data-dictionary.md) — entity and lifecycle definitions.
@@ -14,22 +15,23 @@ Mosaic is a local-first, cross-model intelligence and adaptive knowledge system.
 - [`planning/implementation-backlog.md`](planning/implementation-backlog.md) — dependency-ordered implementation tasks.
 - [`decisions/ADR-001-local-first-modular-monolith.md`](decisions/ADR-001-local-first-modular-monolith.md) — architecture decision.
 - [`decisions/ADR-002-no-provider-scraping.md`](decisions/ADR-002-no-provider-scraping.md) — provider interaction boundary.
+- [`decisions/ADR-003-semantic-intelligence-model.md`](decisions/ADR-003-semantic-intelligence-model.md) — unified semantic intelligence architecture.
+- [`planning/semantic-intelligence-roadmap.md`](planning/semantic-intelligence-roadmap.md) — dependency-ordered implementation roadmap.
 - [`provider-policy-matrix-template.md`](provider-policy-matrix-template.md) — provider-by-provider legal/policy review template.
 
 ## Important status
 
-This is a design baseline, not an implementation. No application code has been built or tested as part of this package. The SQL schema is a reference snapshot and must be applied through migrations and tested against the SQLite version shipped with the application.
+The application is an early implementation, not a release-ready product. The SQL schema is a reference snapshot; deployed changes must use versioned migrations and be tested against the SQLite version shipped with the application. The implementation-status document distinguishes existing behaviour from planned work.
 
-## Recommended first implementation slice
+## Current semantic implementation slice
 
-1. Create the backend and frontend skeleton.
-2. Add SQLite migrations and canonical conversation/message models.
-3. Import one real, user-owned ChatGPT export fixture.
-4. Display the imported conversation and message sequence.
-5. Analyse one episode and extract a small set of source-linked knowledge items.
-6. Correct/confirm one item and prove it remains searchable after restart.
+1. Define strict episode-level semantic contracts and typed evidence references.
+2. Validate every model-supplied message ID against the episode and every exact quotation against its source message.
+3. Implement bounded episode analysis and transactional, versioned persistence.
+4. Add cross-conversation synthesis only after source-grounded episode output is measurable.
+5. Build semantic retrieval and reasoning on the reviewed knowledge model.
 
-The first slice should not include browser automation, vector databases, multi-provider API routing, autonomous code execution, or model fine-tuning.
+Do not begin with browser automation, a graph/vector database, multi-provider API routing, autonomous code execution, or model fine-tuning.
 
 ## Proposed project structure
 
