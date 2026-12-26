@@ -7,7 +7,7 @@ import logging
 from contextlib import asynccontextmanager, closing
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -57,6 +57,12 @@ from mosaic.services.coordination import (
     save_model_response,
 )
 from mosaic.services.imports import ImportRejected, execute_import
+from mosaic.services.semantic_analysis import (
+    IdempotencyConflict,
+    find_semantic_run_by_idempotency_key,
+    persist_episode_analysis,
+    semantic_input_hash,
+)
 
 logger = logging.getLogger("mosaic")
 
@@ -342,6 +348,75 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 "Versioned semantic persistence is a separate implementation step."
             ),
         }
+
+    @app.post("/api/v1/conversations/{conversation_id}/episodes/{episode_no}/analysis")
+    async def persist_episode_analysis_route(
+        conversation_id: str,
+        episode_no: int,
+        idempotency_key: Annotated[
+            str, Header(alias="Idempotency-Key", min_length=8, max_length=128)
+        ],
+    ) -> dict[str, Any]:
+        conversation = get_conversation(database, conversation_id)
+        if not conversation or conversation["workspace_id"] != workspace_id():
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        if episode_no < 1:
+            raise HTTPException(status_code=400, detail="episode_no must be positive")
+
+        current_workspace = workspace_id()
+        flags = get_policy_flags(database, current_workspace, conversation["provider"])
+        if not flags["allow_derive"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Semantic analysis is disabled for this source provider",
+            )
+
+        episodes = segment_messages(conversation["messages"])
+        if episode_no > len(episodes):
+            raise HTTPException(status_code=404, detail="Episode not found")
+        episode = episodes[episode_no - 1]
+        include_strategies = bool(flags["allow_strategy_analysis"])
+
+        try:
+            prompt, redaction_report = build_episode_analysis_prompt(
+                conversation, episode, include_strategies=include_strategies
+            )
+            input_hash = semantic_input_hash(conversation, episode)
+            existing = find_semantic_run_by_idempotency_key(
+                database,
+                workspace_id=current_workspace,
+                idempotency_key=idempotency_key,
+                input_hash=input_hash,
+            )
+            if existing is not None:
+                existing["episode_no"] = episode_no
+                return existing
+
+            analysis = await analyse_episode_with_ollama(settings, prompt)
+            result = persist_episode_analysis(
+                database,
+                workspace_id=current_workspace,
+                conversation_id=conversation_id,
+                conversation=conversation,
+                episode=episode,
+                analysis=analysis,
+                idempotency_key=idempotency_key,
+                input_hash=input_hash,
+                redaction_report=redaction_report,
+                model_label=settings.ollama_model,
+            )
+            result["episode_no"] = episode_no
+            return result
+        except LocalModelUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except IdempotencyConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/v1/search")
     def search(q: str, limit: int = 30) -> list[dict[str, Any]]:

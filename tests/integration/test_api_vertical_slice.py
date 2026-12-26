@@ -839,3 +839,191 @@ def test_episode_analysis_preview_requires_derivation_permission(
     )
     assert response.status_code == 403
     assert "semantic analysis is disabled" in response.json()["detail"].lower()
+
+
+def test_episode_analysis_is_persisted_as_candidates_and_idempotent(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import (
+        EpisodeAnalysisSubmission,
+        InteractionObservation,
+        KnowledgeCandidate,
+        SemanticAssertion,
+        EvidenceReference,
+    )
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
+    messages = {message["id"]: message for message in conversation["messages"]}
+    user_message_id = next(
+        message_id for message_id in episode["message_ids"]
+        if messages[message_id]["role"] == "user"
+    )
+    assistant_message_id = next(
+        message_id for message_id in episode["message_ids"]
+        if messages[message_id]["role"] == "assistant"
+    )
+    calls = {"count": 0}
+
+    async def fake_analyse(settings, prompt):
+        calls["count"] += 1
+        assert user_message_id in prompt
+        assert assistant_message_id in prompt
+        return EpisodeAnalysisSubmission(
+            episode_summary="The episode discusses a technical concept.",
+            intent_summary="The user wants practical understanding.",
+            interaction_observations=[InteractionObservation(
+                event_type="question",
+                actor_role="user",
+                summary="The user asks a procedural question.",
+                question_category="procedural",
+                interpretation_class="explicit",
+                source_message_ids=[user_message_id],
+            )],
+            assertions=[SemanticAssertion(
+                assertion_text="The assistant proposes a method.",
+                speaker_role="assistant",
+                speech_act="proposed",
+                evidence=[EvidenceReference(
+                    source_type="message",
+                    message_id=assistant_message_id,
+                    stance="supports",
+                )],
+            )],
+            knowledge_items=[KnowledgeCandidate(
+                kind="concept",
+                scope="personal",
+                canonical_text="Inspect the supplied evidence before choosing a method.",
+                description="A candidate knowledge item from this episode.",
+                interpretation_class="inferred",
+                source_message_ids=[assistant_message_id],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    url = f"/api/v1/conversations/{conversation_id}/episodes/1/analysis"
+    headers = {"Idempotency-Key": "si03-test-run-0001"}
+
+    first = client.post(url, headers=headers)
+    assert first.status_code == 200, first.text
+    result = first.json()
+    assert result["persisted"] is True
+    assert result["idempotent_replay"] is False
+    assert result["candidate_knowledge_count"] == 1
+    assert result["semantic_observation_count"] == 2
+    assert result["semantic_evidence_count"] == 2
+    assert result["candidate_knowledge"][0]["status"] == "candidate"
+    assert calls["count"] == 1
+
+    second = client.post(url, headers=headers)
+    assert second.status_code == 200, second.text
+    replay = second.json()
+    assert replay["idempotent_replay"] is True
+    assert replay["semantic_run_id"] == result["semantic_run_id"]
+    assert replay["candidate_knowledge_count"] == 1
+    assert calls["count"] == 1
+    assert len(client.get("/api/v1/knowledge").json()) == 1
+
+
+def test_episode_analysis_rejects_fabricated_source_reference_without_persisting(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, InteractionObservation
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+
+    async def fake_analyse(settings, prompt):
+        return EpisodeAnalysisSubmission(
+            episode_summary="Invalid source reference.",
+            interaction_observations=[InteractionObservation(
+                event_type="question",
+                actor_role="user",
+                summary="A fabricated question reference.",
+                question_category="factual",
+                source_message_ids=["not-a-message-in-this-episode"],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si03-invalid-ref-0001"},
+    )
+    assert response.status_code == 422
+    assert "outside the episode" in response.json()["detail"]
+    assert client.get("/api/v1/knowledge").json() == []
+
+
+def test_episode_analysis_requires_strategy_permission(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import (
+        EpisodeAnalysisSubmission,
+        ReasoningObservation,
+        EvidenceReference,
+    )
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
+    assistant_message_id = next(
+        message["id"] for message in conversation["messages"]
+        if message["id"] in episode["message_ids"] and message["role"] == "assistant"
+    )
+
+    async def fake_analyse(settings, prompt):
+        return EpisodeAnalysisSubmission(
+            episode_summary="Strategy permission test.",
+            reasoning_observations=[ReasoningObservation(
+                behaviour="verification",
+                actor_role="assistant",
+                observation="The assistant recommends verification.",
+                evidence=[EvidenceReference(
+                    source_type="message",
+                    message_id=assistant_message_id,
+                    stance="context_only",
+                )],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si03-strategy-check-0001"},
+    )
+    assert response.status_code == 403
+    assert "strategy analysis is disabled" in response.json()["detail"]
+    assert client.get("/api/v1/knowledge").json() == []
+
+
+def test_episode_analysis_idempotency_key_cannot_be_reused_for_different_episode(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+
+    async def fake_analyse(settings, prompt):
+        return EpisodeAnalysisSubmission(episode_summary="A minimal analysis.")
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    headers = {"Idempotency-Key": "si03-reused-key-0001"}
+    first = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers=headers,
+    )
+    assert first.status_code == 200, first.text
+
+    episodes = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"]
+    if len(episodes) < 2:
+        return
+    second = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/2/analysis",
+        headers=headers,
+    )
+    assert second.status_code == 409
