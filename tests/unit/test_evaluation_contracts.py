@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -69,7 +70,7 @@ def _dataset(cases: list[CaseAnnotation] | None = None) -> EvaluationDataset:
     return EvaluationDataset(
         dataset_id="semantic-pilot",
         dataset_version="1.0.0",
-        created_at="2026-12-26T12:00:00Z",
+        created_at=datetime.fromisoformat("2026-12-26T12:00:00+00:00"),
         cases=cases if cases is not None else [_case()],
     )
 
@@ -164,7 +165,7 @@ def test_dataset_creation_timestamp_must_be_timezone_aware() -> None:
         EvaluationDataset(
             dataset_id="semantic-pilot",
             dataset_version="1.0.0",
-            created_at="2026-12-26T12:00:00",
+            created_at=datetime.fromisoformat("2026-12-26T12:00:00"),
             cases=[_case()],
         )
 
