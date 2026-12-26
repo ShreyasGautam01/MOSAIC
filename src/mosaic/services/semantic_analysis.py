@@ -300,6 +300,11 @@ def load_episode_attachment_inputs(
             excluded_reasons[reason] = excluded_reasons.get(reason, 0) + 1
             continue
 
+        extracted_text = str(row["extracted_text"])
+        actual_text_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+        if row["text_sha256"] and str(row["text_sha256"]) != actual_text_hash:
+            raise ValueError("Stored attachment extraction failed its text integrity check")
+
         key = (str(row["asset_id"]), str(row["extraction_id"]))
         group = groups.get(key)
         if group is None:

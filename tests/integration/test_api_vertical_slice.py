@@ -1225,7 +1225,7 @@ def _seed_attachment_text(
                 f"reference-{asset_id}", workspace_id, source_artifact_id,
                 reference_key, asset_id, conversation_id, message_id,
                 "conv-1", message_id, f"{asset_id}.dat", asset_id,
-                f"{asset_id}.dat", asset_id, now,
+                f"{asset_id}.dat", now,
             ),
         )
 
