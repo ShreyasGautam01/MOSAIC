@@ -1826,3 +1826,366 @@ def get_attachment_detail(
             "extraction": extraction,
             "is_indexed": indexed,
         }
+
+def create_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    source_artifact_id: str,
+    prompt_version: str,
+    segmentation_version: str,
+    include_strategies: bool,
+    new_job: bool = False,
+) -> tuple[str, bool]:
+    """Create or resume a versioned semantic archive job.
+
+    Returns (job_id, already_completed). The conversation manifest is a stable
+    snapshot; a changed manifest requires an explicit new job.
+    """
+    now = utc_now()
+    job_type = "semantic_archive_analysis"
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT id,provider,source_type,sha256,parse_status,retention_state
+               FROM source_artifacts
+               WHERE id=? AND workspace_id=?""",
+            (source_artifact_id, workspace_id),
+        ).fetchone()
+        if not source:
+            raise LookupError("Source artifact was not found in this workspace")
+        if source["retention_state"] != "retain":
+            raise PermissionError("The selected source is not retained for semantic processing")
+        if source["parse_status"] not in {"complete", "partial"}:
+            raise ValueError("The source import must complete before semantic processing")
+
+        policy = connection.execute(
+            """SELECT allow_store,allow_derive,allow_strategy_analysis
+               FROM provider_policies
+               WHERE workspace_id=? AND provider=? AND product='consumer_chat'""",
+            (workspace_id, source["provider"]),
+        ).fetchone()
+        if not policy or not policy["allow_store"]:
+            raise PermissionError("Local storage permission is disabled for this source")
+        if not policy["allow_derive"]:
+            raise PermissionError("Semantic derivation is disabled for this source")
+        if bool(policy["allow_strategy_analysis"]) != include_strategies:
+            raise PermissionError("Strategy-analysis configuration changed; create a new job")
+
+        rows = connection.execute(
+            """SELECT c.id,COUNT(m.id) AS message_count,
+                      SUM(CASE WHEN m.role='user' THEN 1 ELSE 0 END) AS user_message_count
+               FROM conversations c
+               LEFT JOIN messages m ON m.conversation_id=c.id
+               WHERE c.workspace_id=? AND c.source_artifact_id=?
+               GROUP BY c.id
+               ORDER BY c.imported_at,c.id""",
+            (workspace_id, source_artifact_id),
+        ).fetchall()
+        manifest: list[dict[str, Any]] = []
+        total_episodes = 0
+        for row in rows:
+            message_count = int(row["message_count"] or 0)
+            if message_count == 0:
+                continue
+            user_message_count = int(row["user_message_count"] or 0)
+            episode_count = user_message_count if user_message_count else 1
+            manifest.append({
+                "conversation_id": str(row["id"]),
+                "episode_count": episode_count,
+            })
+            total_episodes += episode_count
+        if not manifest or total_episodes == 0:
+            raise ValueError("The selected source contains no conversations with analyzable messages")
+
+        manifest_hash = hashlib.sha256(
+            json_compact(manifest).encode("utf-8")
+        ).hexdigest()
+        source_sha256 = str(source["sha256"] or "")
+        expected = {
+            "schema_version": "1.0",
+            "source_artifact_id": source_artifact_id,
+            "source_sha256": source_sha256,
+            "provider": str(source["provider"]),
+            "prompt_version": prompt_version,
+            "segmentation_version": segmentation_version,
+            "include_strategies": bool(include_strategies),
+            "conversation_manifest": manifest,
+            "manifest_hash": manifest_hash,
+            "total_episodes": total_episodes,
+        }
+
+        if not new_job:
+            previous = connection.execute(
+                """SELECT id,status,payload_json FROM processing_jobs
+                   WHERE workspace_id=? AND job_type=? AND entity_id=?
+                   ORDER BY created_at DESC LIMIT 1""",
+                (workspace_id, job_type, source_artifact_id),
+            ).fetchone()
+            if previous:
+                previous_payload = json.loads(previous["payload_json"])
+                comparable = (
+                    "schema_version",
+                    "source_artifact_id",
+                    "source_sha256",
+                    "provider",
+                    "prompt_version",
+                    "segmentation_version",
+                    "include_strategies",
+                    "manifest_hash",
+                    "total_episodes",
+                )
+                if any(previous_payload.get(key) != expected.get(key) for key in comparable):
+                    raise ValueError(
+                        "The source or semantic pipeline changed since the previous job. "
+                        "Review the source and pass --new-job to create a new processing run."
+                    )
+                if previous_payload.get("conversation_manifest") != manifest:
+                    raise ValueError(
+                        "The source conversation manifest changed. Pass --new-job to create a new run."
+                    )
+                return str(previous["id"]), previous["status"] == "completed"
+
+        job_id = new_id()
+        payload = {
+            **expected,
+            "next_conversation_index": 0,
+            "next_episode_no": 1,
+            "completed_episodes": 0,
+            "new_runs": 0,
+            "replayed_runs": 0,
+        }
+        connection.execute(
+            """INSERT INTO processing_jobs(
+                id,workspace_id,job_type,entity_id,status,progress,attempts,max_attempts,
+                payload_json,created_at,updated_at
+            ) VALUES (?,?,?,?,'queued',0,0,100,?,?,?)""",
+            (
+                job_id,
+                workspace_id,
+                job_type,
+                source_artifact_id,
+                json_compact(payload),
+                now,
+                now,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','semantic_archive.job_created',
+                      'source_artifact',?,?,?)""",
+            (
+                new_id(),
+                workspace_id,
+                source_artifact_id,
+                json_compact({
+                    "job_id": job_id,
+                    "conversation_count": len(manifest),
+                    "total_episodes": total_episodes,
+                    "manifest_hash": manifest_hash,
+                    "prompt_version": prompt_version,
+                    "segmentation_version": segmentation_version,
+                }),
+                now,
+            ),
+        )
+    return job_id, False
+
+
+def get_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    job_id: str,
+) -> dict[str, Any] | None:
+    with closing(database.connect()) as connection:
+        row = connection.execute(
+            """SELECT id,entity_id,status,progress,attempts,max_attempts,
+                      error_code,error_message_safe,payload_json,updated_at
+               FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'""",
+            (job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            return None
+        result = dict(row)
+        result["payload"] = json.loads(result.pop("payload_json"))
+        return result
+
+
+def begin_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    job_id: str,
+    stale_after_seconds: int = 600,
+) -> None:
+    """Claim a queued/failed/cancelled job or reclaim an inactive worker lease."""
+    now = utc_now()
+    with database.transaction() as connection:
+        row = connection.execute(
+            """SELECT status,attempts,max_attempts,
+                      (julianday(?) - julianday(updated_at)) * 86400.0 AS idle_seconds
+               FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'""",
+            (now, job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            raise LookupError("Semantic archive job was not found")
+        if row["status"] == "completed":
+            return
+        if row["status"] == "running":
+            idle_seconds = float(row["idle_seconds"] or 0)
+            if idle_seconds < stale_after_seconds:
+                raise RuntimeError(
+                    "This semantic archive job is already active in another process"
+                )
+        if int(row["attempts"]) >= int(row["max_attempts"]):
+            raise RuntimeError("Semantic archive job reached its retry limit")
+        connection.execute(
+            """UPDATE processing_jobs
+               SET status='running',attempts=attempts+1,
+                   started_at=COALESCE(started_at,?),updated_at=?,
+                   error_code=NULL,error_message_safe=NULL
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'""",
+            (now, now, job_id, workspace_id),
+        )
+
+
+def checkpoint_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    job_id: str,
+    expected_conversation_index: int,
+    expected_episode_no: int,
+    next_conversation_index: int,
+    next_episode_no: int,
+    replayed: bool,
+) -> dict[str, Any]:
+    """Advance one episode cursor after its semantic run has been persisted."""
+    now = utc_now()
+    with database.transaction() as connection:
+        row = connection.execute(
+            """SELECT entity_id,status,payload_json FROM processing_jobs
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'""",
+            (job_id, workspace_id),
+        ).fetchone()
+        if not row:
+            raise LookupError("Semantic archive job was not found")
+        if row["status"] != "running":
+            raise RuntimeError("Semantic archive job is no longer running")
+        payload = json.loads(row["payload_json"])
+        current_conversation_index = int(payload["next_conversation_index"])
+        current_episode_no = int(payload["next_episode_no"])
+        if (
+            current_conversation_index != expected_conversation_index
+            or current_episode_no != expected_episode_no
+        ):
+            raise RuntimeError("Semantic archive checkpoint moved unexpectedly")
+
+        payload["next_conversation_index"] = next_conversation_index
+        payload["next_episode_no"] = next_episode_no
+        payload["completed_episodes"] = int(payload["completed_episodes"]) + 1
+        count_key = "replayed_runs" if replayed else "new_runs"
+        payload[count_key] = int(payload.get(count_key, 0)) + 1
+        total_episodes = max(int(payload["total_episodes"]), 1)
+        progress = min(int(payload["completed_episodes"]) / total_episodes, 1.0)
+        completed = next_conversation_index >= len(payload["conversation_manifest"])
+        if completed:
+            progress = 1.0
+        connection.execute(
+            """UPDATE processing_jobs
+               SET payload_json=?,progress=?,status=?,updated_at=?,completed_at=?
+               WHERE id=? AND workspace_id=?""",
+            (
+                json_compact(payload),
+                progress,
+                "completed" if completed else "running",
+                now,
+                now if completed else None,
+                job_id,
+                workspace_id,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO audit_events(
+                id,workspace_id,actor,action,entity_type,entity_id,details_json,created_at
+            ) VALUES (?,?, 'user','semantic_archive.episode_checkpointed',
+                      'processing_job',?,?,?)""",
+            (
+                new_id(),
+                workspace_id,
+                job_id,
+                json_compact({
+                    "conversation_index": expected_conversation_index,
+                    "episode_no": expected_episode_no,
+                    "completed_episodes": payload["completed_episodes"],
+                    "progress": progress,
+                    "replayed": replayed,
+                }),
+                now,
+            ),
+        )
+        return {
+            "status": "completed" if completed else "running",
+            "progress": progress,
+            "payload": payload,
+        }
+
+
+def pause_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    job_id: str,
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        cursor = connection.execute(
+            """UPDATE processing_jobs SET status='queued',updated_at=?
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'
+                 AND status='running'""",
+            (now, job_id, workspace_id),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Semantic archive job could not be paused at an episode boundary")
+
+
+def cancel_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    job_id: str,
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        cursor = connection.execute(
+            """UPDATE processing_jobs SET status='cancelled',updated_at=?
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'
+                 AND status IN ('running','queued')""",
+            (now, job_id, workspace_id),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Semantic archive job could not be cancelled")
+
+
+def fail_semantic_archive_analysis_job(
+    database: Database,
+    *,
+    workspace_id: str,
+    job_id: str,
+    error_code: str,
+    safe_message: str,
+) -> None:
+    now = utc_now()
+    with database.transaction() as connection:
+        cursor = connection.execute(
+            """UPDATE processing_jobs
+               SET status='failed',error_code=?,error_message_safe=?,updated_at=?
+               WHERE id=? AND workspace_id=? AND job_type='semantic_archive_analysis'
+                 AND status='running'""",
+            (error_code[:80], safe_message[:500], now, job_id, workspace_id),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("Semantic archive job could not be marked as failed")
