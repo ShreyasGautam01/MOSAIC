@@ -322,6 +322,7 @@ Install the editable project with development dependencies:
 List existing local workspaces without creating a workspace or changing the database:
 
     mosaic-eval-semantic workspaces --database .\data\mosaic.sqlite3
+mosaic-eval-semantic episodes --database .\data\mosaic.sqlite3 --workspace-id "<WORKSPACE_ID>" --limit 100
 
 Create a selection manifest under the ignored local data directory. Do not put conversation text in this file. A selection record contains a case ID, conversation ID, episode number, split and pilot category.
 
@@ -375,7 +376,7 @@ Reports are JSON exports inside the ignored local data directory. The CLI does n
 Implemented:
 - category-aware selection and annotation contracts;
 - read-only selection-to-scaffold preparation;
-- local workspace listing, dataset validation and split-specific evaluation commands;
+- local workspace and eligible episode inventory, dataset validation and split-specific evaluation commands;
 - private output-path enforcement and no-overwrite behavior;
 - report aggregation by pilot category;
 - CLI tests for scaffold contents, transcript-text exclusion, no database mutation, and a complete saved-run-to-private-report execution.
