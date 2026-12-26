@@ -1,7 +1,7 @@
 # Semantic evaluation pilot and harness
 
 **Status:** EV-01 specification approved for implementation; EV-02 annotation contracts in progress  
-**Specification version:** 1.0  
+**Specification version:** 1.1  
 **Scope:** Evaluation of source-grounded episode-level semantic interpretation before cross-conversation synthesis  
 **Parent capability:** SI-01–SI-05 semantic analysis  
 **Data policy:** Private annotations and real transcripts remain local and untracked
@@ -47,7 +47,7 @@ Operational properties such as resumability, idempotency, and permission enforce
 ## 3. Evaluation invariants
 
 1. Every reference case identifies one canonical conversation and one deterministic episode.
-2. Each case records a SHA-256 fingerprint of its source artifact and a versioned annotation schema.
+2. Each case records a SHA-256 fingerprint of its source artifact and a versioned annotation schema (currently 1.1, including dimension-specific labels).
 3. Every reference record has at least one evidence locator.
 4. Message evidence must resolve within the selected episode; attachment evidence must resolve to an extraction linked to a message in that episode.
 5. Exact evidence spans must be present verbatim in the referenced source text. Any normalization policy must be explicit and tested; the initial implementation uses strict substring matching.
@@ -166,7 +166,7 @@ Reference and predicted evidence must be checked against canonical source data, 
 - duplicate observation rate;
 - summary fidelity and coverage using a documented human rubric.
 
-The first implementation must not pretend that lexical overlap alone establishes semantic equivalence. Any non-exact semantic match needs human adjudication or a separately validated matching method. An LLM judge may suggest cases for review but is not the authoritative evaluator.
+The first implementation must not pretend that lexical overlap alone establishes semantic equivalence. Any semantic match requires an explicit reviewer-approved link between a reference record and a prediction record. The adjudication must cover the complete case and have two distinct reviewers. Each record can be linked at most once, and links cannot cross record types. Unmatched reference records are false negatives; unmatched predictions are false positives. An LLM judge may suggest cases for review but is not the authoritative evaluator.
 
 ### 7.4 Operational measures
 
@@ -231,7 +231,9 @@ Local annotations remain outside Git. Synthetic fixtures demonstrate the format 
 2. Add a local dataset loader with a documented size limit and clear validation errors.
 3. Add deterministic source evidence validation for message and attachment references.
 4. Add synthetic fixtures and negative tests for invalid locators, fabricated spans, attribution omissions, split leakage and holdout review state.
-5. Add matching and metric contracts only after deciding how human review will adjudicate semantic equivalence.
+5. Add explicit, two-reviewer adjudication links; no fuzzy or LLM-derived match is accepted automatically.
+6. Calculate record precision/recall/F1 by record type and micro/macro aggregates; calculate speaker, interpretation, and per-label accuracy separately.
+7. Measure evidence-locator precision/recall only on adjudicated-equivalent pairs; measure source resolvability and exact-span validity separately.
 
 ## 11. Verification requirements
 
@@ -258,3 +260,20 @@ Before accepting each milestone, review from three perspectives:
 - **Future maintainer:** Are dataset versions, evaluator behavior, source fingerprints, split rules and failure reasons explicit enough to reproduce a result six months later?
 
 Prefer deleting complexity over adding generic frameworks. No new dependency is justified for the initial contracts and deterministic validation.
+
+
+## 13. EV-03 matching and scoring semantics
+
+The EV-03 evaluator uses a deliberately conservative human-adjudication protocol:
+
+- A reference/prediction pair is a true positive only when two reviewers explicitly record the pair as semantically equivalent.
+- A link is not a certification of attribution, explicit/inferred status, labels, or evidence. Those are separate measurements.
+- Every reference and prediction record may appear in at most one link. Links cannot cross record types.
+- All case records must have been reviewed. Every unmatched reference record is counted as a false negative; every unmatched prediction record is counted as a false positive.
+- Precision, recall and F1 are calculated per record type and as micro-aggregate counts. Macro-F1 is the unweighted mean across record types with reference or prediction support.
+- Attribution, interpretation class, and dimension-specific labels are scored only on adjudicated-equivalent pairs.
+- Evidence-locator precision/recall compares source locators on adjudicated-equivalent pairs. Evidence validity checks whether predicted locators resolve in the supplied episode/source data. Exact-span validity is a separate literal source-substring check.
+- Experiment-result citations are reported as unverifiable in this conversational-source evaluator until a workspace-scoped experiment-result resolver is added. They are not silently counted as valid.
+- The report identity is a deterministic hash of the dataset version, prediction output hashes, semantic run IDs, reviewers, and adjudicated links. The evaluator performs no inference, network access, filesystem access, or database mutation.
+
+The report is a reproducible scorecard, not proof of factual truth. A reference says what a human reviewer judged the conversation to contain; it does not independently verify claims made by speakers.
