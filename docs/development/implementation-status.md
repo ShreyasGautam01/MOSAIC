@@ -57,6 +57,22 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Archive-wide resumable jobs, cross-conversation synthesis, semantic retrieval/reasoning and adaptive evaluation remain unimplemented.
 - The existing whole-conversation analysis flow remains separate.
 
+## Semantic evaluation workstream (EV)
+
+### Implemented
+- EV-01 defines the human-reviewed semantic evaluation pilot, source-grounding invariants, privacy boundaries, dataset splits, annotation protocol, metrics, provisional gates, and EV-01–EV-06 delivery sequence in `docs/development/semantic-evaluation.md`.
+- EV-02 adds strict Pydantic contracts for reference evidence, reference records, episode annotations, and versioned evaluation datasets.
+- Dataset validation enforces unique IDs, timezone-aware creation metadata, source-fingerprint consistency, conversation-level split isolation, and adjudicated holdout cases with at least two distinct reviewers.
+- Each case stores its exact episode message-ID membership. Evidence validation requires the supplied message mapping to match that set, checks exact source spans, and verifies attachment extraction identity and linkage to a message in that episode.
+- Local manifest loading is offline and read-only. Reads are bounded to 10 MiB, duplicate JSON object keys are rejected, and validation errors do not echo source payloads or local file paths.
+- Public test data is synthetic. Real transcripts and private annotations remain under the ignored local `data/evaluation/semantic/` directory.
+
+### Remaining limitations
+- Semantic record matching and evaluation metrics are not implemented yet.
+- No CLI, saved evaluation-run/report contract, or integration with stored semantic runs exists yet.
+- No real-conversation pilot has been annotated or evaluated. Provisional targets in the evaluation plan are not measured results.
+- The evaluator does not invoke Ollama and does not modify operational semantic records or knowledge.
+
 ## Not implemented yet
 
 - Claude and Gemini export adapters. These require real, redacted, versioned fixtures before claims of support.
@@ -72,6 +88,8 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Encrypted backup/export, Windows installer, and end-user recovery workflow.
 
 ## Validation performed
+
+- GitHub Actions run [51968394778](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51968394778) for EV-01–02: **165 backend tests passed on each of Python 3.11, 3.12, and 3.13**; focused mypy check, Ruff, bytecode compilation, frontend TypeScript typecheck, and Vite production build passed. One non-blocking Starlette/httpx TestClient deprecation warning remains.
 
 - GitHub Actions run [51963643807](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51963643807) for SI-04: Ruff, Python bytecode compilation, **130 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
 - GitHub Actions run [51964739931](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51964739931) for SI-05: Ruff, Python bytecode compilation, **137 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
