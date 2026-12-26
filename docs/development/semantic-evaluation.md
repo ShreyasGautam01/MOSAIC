@@ -378,7 +378,7 @@ Implemented:
 - local workspace listing, dataset validation and split-specific evaluation commands;
 - private output-path enforcement and no-overwrite behavior;
 - report aggregation by pilot category;
-- CLI tests for scaffold contents, transcript-text exclusion and no database mutation.
+- CLI tests for scaffold contents, transcript-text exclusion, no database mutation, and a complete saved-run-to-private-report execution.
 
 Still required before claiming the human-reviewed pilot complete:
 - select and annotate the 24 permissioned conversations;
