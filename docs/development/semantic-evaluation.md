@@ -293,4 +293,4 @@ The saved-run adapter is a read-only boundary between the local semantic databas
 - The adapter performs only reads. It does not invoke Ollama, create processing jobs, mutate semantic records, write evaluation reports or promote knowledge.
 - Integration tests compare counts for semantic runs, semantic observations, semantic evidence, knowledge items, audit events and processing jobs before and after evaluation.
 
-EV-04 is complete when the integration adapter and its source-integrity, permission-revocation and no-mutation tests pass the Python version matrix. A CLI and persisted report history are intentionally separate work.
+EV-04 passed its source-integrity, permission-revocation and no-mutation integration tests on Python 3.11, 3.12 and 3.13. GitHub Actions run [51995384007](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51995384007) reported 188 passing backend tests per version, with focused mypy, Ruff, compilation, and frontend typecheck/build all green. A CLI and persisted report history are intentionally separate work.
