@@ -411,3 +411,82 @@ def test_episodes_command_rejects_unbounded_inventory_limit(
         "--limit", "501",
     ])
     assert result == 2
+
+
+
+def test_runs_command_lists_saved_run_without_semantic_output_or_database_mutation(
+    database: Database,
+    settings: Settings,
+    chatgpt_zip: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import asyncio
+    from dataclasses import replace
+
+    workspace_id, source_artifact_id = _import_source(database, settings, chatgpt_zip)
+    with database.connect() as connection:
+        conversation_id = str(connection.execute(
+            "SELECT id FROM conversations WHERE source_artifact_id=? ORDER BY id LIMIT 1",
+            (source_artifact_id,),
+        ).fetchone()["id"])
+        source_sha256 = str(connection.execute(
+            "SELECT sha256 FROM source_artifacts WHERE id=?",
+            (source_artifact_id,),
+        ).fetchone()["sha256"])
+    conversation = get_conversation(database, conversation_id)
+    assert conversation is not None
+
+    async def fake_analyse(_settings: Settings, _prompt: str) -> EpisodeAnalysisSubmission:
+        return EpisodeAnalysisSubmission(
+            episode_summary="Private model output must not be printed by the inventory."
+        )
+
+    monkeypatch.setattr(semantic_archive, "analyse_episode_with_ollama", fake_analyse)
+    outcome = asyncio.run(
+        semantic_archive.execute_semantic_archive_analysis(
+            database,
+            replace(settings, ollama_model="fixture-local-model"),
+            workspace_id=workspace_id,
+            source_artifact_id=source_artifact_id,
+            confirm_semantic_analysis=True,
+            max_episodes=1,
+        )
+    )
+    assert outcome.completed_episodes == 1
+
+    with database.connect() as connection:
+        run_id = str(connection.execute(
+            """SELECT id FROM semantic_runs
+               WHERE workspace_id=? AND conversation_id=? ORDER BY created_at,id LIMIT 1""",
+            (workspace_id, conversation_id),
+        ).fetchone()["id"])
+    before = _table_counts(database)
+
+    result = main([
+        "runs",
+        "--database", str(database.path),
+        "--workspace-id", workspace_id,
+        "--conversation-id", conversation_id,
+        "--limit", "10",
+    ])
+
+    after = _table_counts(database)
+    output = capsys.readouterr().out
+    assert result == 0
+    assert f"run_id={run_id}" in output
+    assert f"conversation_id={conversation_id}" in output
+    assert "episode_no=1" in output
+    assert "Private model output must not be printed" not in output
+    assert source_sha256 not in output
+    assert before == after
+
+
+def test_runs_command_rejects_unbounded_inventory_limit(database: Database) -> None:
+    result = main([
+        "runs",
+        "--database", str(database.path),
+        "--workspace-id", "workspace-id",
+        "--limit", "1001",
+    ])
+    assert result == 2
