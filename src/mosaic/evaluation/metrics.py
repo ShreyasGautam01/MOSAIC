@@ -20,6 +20,7 @@ from mosaic.evaluation.contracts import (
     ReferenceRecord,
 )
 from mosaic.evaluation.matching import validate_case_adjudication
+from mosaic.semantic.contracts import EvidenceReference
 
 
 EVALUATOR_VERSION = "semantic-evaluation-v1"
@@ -124,7 +125,7 @@ def _reference_labels(record: ReferenceRecord) -> dict[str, str]:
     return labels
 
 
-def _evidence_key(evidence: Any) -> tuple[str, ...]:
+def _evidence_key(evidence: EvidenceReference | ReferenceEvidence) -> tuple[str, ...]:
     if evidence.source_type == "message":
         return ("message", str(evidence.message_id))
     if evidence.source_type == "attachment_text":
