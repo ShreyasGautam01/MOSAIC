@@ -192,7 +192,10 @@ def test_message_evidence_requires_an_exact_source_span() -> None:
     with pytest.raises(ValueError, match="Exact reference span is not present"):
         validate_case_evidence(
             _case(),
-            {"message-assistant": "The source says something different."},
+            {
+                "message-user": MESSAGE_TEXT["message-user"],
+                "message-assistant": "The source says something different.",
+            },
         )
 
 
