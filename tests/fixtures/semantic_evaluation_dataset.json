@@ -11,7 +11,10 @@
       "split": "development",
       "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "review_status": "adjudicated",
-      "reviewer_ids": ["reviewer-a", "reviewer-b"],
+      "reviewer_ids": [
+        "reviewer-a",
+        "reviewer-b"
+      ],
       "records": [
         {
           "record_id": "reference-assertion-01",
@@ -44,6 +47,10 @@
             }
           ]
         }
+      ],
+      "episode_message_ids": [
+        "synthetic-message-01",
+        "synthetic-message-02"
       ]
     }
   ]
