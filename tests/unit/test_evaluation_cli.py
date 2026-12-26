@@ -8,9 +8,19 @@ from mosaic.config import Settings
 from mosaic.db.database import Database
 from mosaic.evaluation.annotations import load_dataset_manifest
 from mosaic.evaluation.cli import main
-from mosaic.evaluation.contracts import EvaluationCaseSelection, EvaluationSelection
+from mosaic.evaluation.contracts import (
+    CaseAdjudication,
+    EvaluationCaseSelection,
+    EvaluationDataset,
+    EvaluationSelection,
+    RecordMatch,
+    ReferenceEvidence,
+    ReferenceRecord,
+)
 from mosaic.repositories import get_conversation, ensure_default_workspace
-from mosaic.services import chatgpt_archive_import
+from mosaic.services import chatgpt_archive_import, semantic_archive
+from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+
 from mosaic.semantic.segmentation import segment_messages
 
 FIXTURE_PATH = (
@@ -174,3 +184,184 @@ def test_workspaces_command_lists_existing_workspace_read_only(
     assert result == 0
     assert workspace_id in capsys.readouterr().out
     assert before == after
+
+
+
+def test_run_command_exports_private_report_without_database_mutation(
+    database: Database,
+    settings: Settings,
+    chatgpt_zip: bytes,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import asyncio
+    from dataclasses import replace
+    from datetime import datetime, timezone
+
+    workspace_id, source_artifact_id = _import_source(database, settings, chatgpt_zip)
+    with database.connect() as connection:
+        conversation_id = str(connection.execute(
+            "SELECT id FROM conversations WHERE source_artifact_id=? ORDER BY id LIMIT 1",
+            (source_artifact_id,),
+        ).fetchone()["id"])
+        source_sha256 = str(connection.execute(
+            "SELECT sha256 FROM source_artifacts WHERE id=?",
+            (source_artifact_id,),
+        ).fetchone()["sha256"])
+
+    conversation = get_conversation(database, conversation_id)
+    assert conversation is not None
+    first_episode = segment_messages(conversation["messages"])[0]
+    message_by_id = {
+        str(message["id"]): message
+        for message in conversation["messages"]
+    }
+    assistant_message = next(
+        message for message_id in first_episode["message_ids"]
+        if (message := message_by_id[str(message_id)])["role"] == "assistant"
+    )
+    assistant_message_id = str(assistant_message["id"])
+    exact_statement = str(assistant_message["content_text"])
+    summary = "The assistant gives procedural guidance about SQLite indexing."
+    analysis = EpisodeAnalysisSubmission(
+        episode_summary=summary,
+        assertions=[SemanticAssertion(
+            assertion_text=exact_statement,
+            speaker_role="assistant",
+            speech_act="proposed",
+            interpretation_class="explicit",
+            evidence=[EvidenceReference(
+                source_type="message",
+                message_id=assistant_message_id,
+                stance="supports",
+                exact_span=exact_statement,
+            )],
+        )],
+    )
+
+    async def fake_analyse(_settings: Settings, _prompt: str) -> EpisodeAnalysisSubmission:
+        return analysis
+
+    monkeypatch.setattr(semantic_archive, "analyse_episode_with_ollama", fake_analyse)
+    outcome = asyncio.run(
+        semantic_archive.execute_semantic_archive_analysis(
+            database,
+            replace(settings, ollama_model="fixture-local-model"),
+            workspace_id=workspace_id,
+            source_artifact_id=source_artifact_id,
+            confirm_semantic_analysis=True,
+            max_episodes=1,
+        )
+    )
+    assert outcome.completed_episodes == 1
+
+    with database.connect() as connection:
+        run_id = str(connection.execute(
+            """SELECT id FROM semantic_runs
+               WHERE workspace_id=? AND conversation_id=? ORDER BY created_at,id LIMIT 1""",
+            (workspace_id, conversation_id),
+        ).fetchone()["id"])
+
+    case = {
+        "case_id": "cli-run-case-01",
+        "conversation_id": conversation_id,
+        "episode_no": 1,
+        "episode_message_ids": [str(value) for value in first_episode["message_ids"]],
+        "split": "development",
+        "pilot_category": "technical_problem_solving",
+        "source_sha256": source_sha256,
+        "review_status": "reviewed",
+        "reviewer_ids": ["annotator-1"],
+        "records": [
+            ReferenceRecord(
+                record_id="reference-summary-01",
+                record_type="episode_summary",
+                content=summary,
+                interpretation_class="inferred",
+                evidence=[ReferenceEvidence(
+                    source_type="message",
+                    message_id=assistant_message_id,
+                    exact_span=exact_statement,
+                )],
+            ).model_dump(mode="json"),
+            ReferenceRecord(
+                record_id="reference-assertion-01",
+                record_type="assertion",
+                content=exact_statement,
+                interpretation_class="explicit",
+                speaker_role="assistant",
+                labels={"speech_act": "proposed"},
+                evidence=[ReferenceEvidence(
+                    source_type="message",
+                    message_id=assistant_message_id,
+                    exact_span=exact_statement,
+                )],
+            ).model_dump(mode="json"),
+        ],
+    }
+    dataset = EvaluationDataset(
+        dataset_id="cli-run-pilot",
+        dataset_version="1.0.0",
+        annotation_schema_version="1.2",
+        created_at=datetime(2026, 12, 27, tzinfo=timezone.utc),
+        cases=[case],
+    )
+    dataset_path = settings.data_dir / "evaluation" / "semantic" / "dataset.json"
+    dataset_path.parent.mkdir(parents=True, exist_ok=True)
+    dataset_path.write_text(dataset.model_dump_json(indent=2), encoding="utf-8")
+    run_map_path = dataset_path.parent / "runs-development.json"
+    run_map_path.write_text(
+        json.dumps({"cli-run-case-01": run_id}),
+        encoding="utf-8",
+    )
+    adjudication = CaseAdjudication(
+        case_id="cli-run-case-01",
+        semantic_run_id=run_id,
+        review_protocol_version="1.0",
+        reviewer_ids=["reviewer-1", "reviewer-2"],
+        review_complete=True,
+        matches=[
+            RecordMatch(
+                reference_record_id="reference-summary-01",
+                prediction_id="episode_summary:0001",
+            ),
+            RecordMatch(
+                reference_record_id="reference-assertion-01",
+                prediction_id="assertion:0001",
+            ),
+        ],
+    )
+    adjudications_path = dataset_path.parent / "adjudications-development.json"
+    adjudications_path.write_text(
+        json.dumps([adjudication.model_dump(mode="json")]),
+        encoding="utf-8",
+    )
+
+    output_path = (
+        settings.data_dir
+        / "evaluation"
+        / "semantic"
+        / "reports"
+        / "development.json"
+    )
+    before = _table_counts(database)
+    result = main([
+        "run",
+        "--database", str(database.path),
+        "--workspace-id", workspace_id,
+        "--dataset", str(dataset_path),
+        "--runs", str(run_map_path),
+        "--adjudications", str(adjudications_path),
+        "--split", "development",
+        "--output", str(output_path),
+    ])
+    after = _table_counts(database)
+
+    assert result == 0
+    assert output_path.is_file()
+    report = json.loads(output_path.read_text(encoding="utf-8"))
+    assert report["overall"]["f1"] == 1.0
+    assert report["pilot_category_scores"]["technical_problem_solving"]["f1"] == 1.0
+    assert report["semantic_run_ids"] == [run_id]
+    assert before == after
+    assert "Private report" in capsys.readouterr().out
