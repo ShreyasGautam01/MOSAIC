@@ -367,3 +367,47 @@ def test_run_command_exports_private_report_without_database_mutation(
     assert report["semantic_run_ids"] == [run_id]
     assert before == after
     assert "Private report" in capsys.readouterr().out
+
+
+
+def test_episodes_command_lists_ids_and_boundaries_without_transcript_text(
+    database: Database,
+    settings: Settings,
+    chatgpt_zip: bytes,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace_id, source_artifact_id = _import_source(database, settings, chatgpt_zip)
+    with database.connect() as connection:
+        conversation_id = str(connection.execute(
+            "SELECT id FROM conversations WHERE source_artifact_id=? ORDER BY id LIMIT 1",
+            (source_artifact_id,),
+        ).fetchone()["id"])
+    before = _table_counts(database)
+
+    result = main([
+        "episodes",
+        "--database", str(database.path),
+        "--workspace-id", workspace_id,
+        "--limit", "1",
+    ])
+
+    after = _table_counts(database)
+    output = capsys.readouterr().out
+    assert result == 0
+    assert conversation_id in output
+    assert "episode=1" in output
+    assert "message(s)" in output
+    assert "How should I index a SQLite table?" not in output
+    assert before == after
+
+
+def test_episodes_command_rejects_unbounded_inventory_limit(
+    database: Database,
+) -> None:
+    result = main([
+        "episodes",
+        "--database", str(database.path),
+        "--workspace-id", "workspace-id",
+        "--limit", "501",
+    ])
+    assert result == 2
