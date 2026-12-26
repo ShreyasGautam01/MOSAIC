@@ -363,8 +363,8 @@ def test_attachment_evidence_outside_episode_is_invalid() -> None:
             labels={"speech_act": "reported"},
             evidence=[ReferenceEvidence(
                 source_type="attachment_text",
-                attachment_asset_id="asset-1",
-                attachment_extraction_id="extract-1",
+                attachment_asset_id="reference-asset",
+                attachment_extraction_id="reference-extract",
                 exact_span="Index the column used in the filter.",
             )],
         )
@@ -378,8 +378,8 @@ def test_attachment_evidence_outside_episode_is_invalid() -> None:
             labels={"speech_act": "reported"},
             evidence=[EvidenceReference(
                 source_type="attachment_text",
-                attachment_asset_id="asset-1",
-                attachment_extraction_id="extract-1",
+                attachment_asset_id="prediction-asset",
+                attachment_extraction_id="prediction-extract",
                 exact_span="Index the column used in the filter.",
             )],
         )
@@ -390,12 +390,17 @@ def test_attachment_evidence_outside_episode_is_invalid() -> None:
         _adjudication([("ref-assertion", "assertion:0001")]),
         message_text_by_id=MESSAGE_TEXT,
         attachment_text_by_id={
-            ("asset-1", "extract-1"): "Index the column used in the filter."
+            ("reference-asset", "reference-extract"): "Index the column used in the filter.",
+            ("prediction-asset", "prediction-extract"): "Index the column used in the filter.",
         },
         attachment_message_ids_by_id={
-            ("asset-1", "extract-1"): {"message-outside-episode"}
+            ("reference-asset", "reference-extract"): {"m-user"},
+            ("prediction-asset", "prediction-extract"): {"message-outside-episode"},
         },
     )
+    assert result.evidence_locator_scores.true_positive == 0
+    assert result.evidence_locator_scores.false_positive == 1
+    assert result.evidence_locator_scores.false_negative == 1
     assert result.evidence_validity.rate == 0.0
     assert result.exact_span_validity.rate == 0.0
 
