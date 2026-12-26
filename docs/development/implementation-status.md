@@ -73,8 +73,9 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 
 ## Validation performed
 
-- SI-04 validation is pending on the current branch; do not treat the previous SI-03 CI run as verification of attachment-aware analysis.
-- GitHub Actions run [51954082912](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51954082912) for SI-03: Ruff, Python bytecode compilation, **118 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed. One Starlette/httpx TestClient deprecation warning remains; it did not fail CI.
+- GitHub Actions run [51963643807](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51963643807) for SI-04: Ruff, Python bytecode compilation, **130 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
+- GitHub Actions run [51964739931](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/51964739931) for SI-05: Ruff, Python bytecode compilation, **137 backend tests passed on each of Python 3.11, 3.12, and 3.13**, frontend TypeScript typecheck, and Vite production build all passed.
+- Both CI runs reported one non-blocking Starlette/httpx TestClient deprecation warning.
 - GitHub Actions run [50674861943](https://github.com/ShreyasGautam01/MOSAIC/actions/runs/50674861943): attachment full-text search backend passed **72 tests** on Python 3.11, 3.12 and 3.13; Ruff, compilation, frontend typecheck and build passed.
 
 - Local backend pytest suite: **34 passed**.
