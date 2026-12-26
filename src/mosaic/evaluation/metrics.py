@@ -22,6 +22,7 @@ from mosaic.evaluation.contracts import (
 )
 from mosaic.evaluation.matching import validate_case_adjudication
 from mosaic.semantic.contracts import EvidenceReference
+from mosaic.evaluation.contracts import validate_case_evidence
 
 
 EVALUATOR_VERSION = "semantic-evaluation-v1"
@@ -224,6 +225,14 @@ def evaluate_case(
         raise ValueError(
             "Source message mapping must exactly match the selected episode's message IDs"
         )
+    attachment_texts = attachment_text_by_id or {}
+    attachment_links = attachment_message_ids_by_id or {}
+    validate_case_evidence(
+        reference_case,
+        message_text_by_id,
+        attachment_text_by_id=attachment_texts,
+        attachment_message_ids_by_id=attachment_links,
+    )
     matched = validate_case_adjudication(
         reference_case,
         prediction_case,
@@ -289,8 +298,6 @@ def evaluate_case(
         evidence_false_positive += sum((actual_evidence - expected_evidence).values())
         evidence_false_negative += sum((expected_evidence - actual_evidence).values())
 
-    attachment_texts = attachment_text_by_id or {}
-    attachment_links = attachment_message_ids_by_id or {}
     (
         valid_evidence,
         invalid_evidence,
