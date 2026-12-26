@@ -1,0 +1,260 @@
+# Semantic evaluation pilot and harness
+
+**Status:** EV-01 specification approved for implementation; EV-02 annotation contracts in progress  
+**Specification version:** 1.0  
+**Scope:** Evaluation of source-grounded episode-level semantic interpretation before cross-conversation synthesis  
+**Parent capability:** SI-01–SI-05 semantic analysis  
+**Data policy:** Private annotations and real transcripts remain local and untracked
+
+## 1. Purpose
+
+This document defines a reproducible evaluation system for MOSAIC's semantic analysis pipeline. It answers:
+
+1. Which semantic records are correct and useful?
+2. Which records are unsupported, incomplete, misattributed, duplicated, or incorrectly classified?
+3. Which engineering change is most likely to improve quality?
+
+Schema-valid output is not equivalent to semantically correct output. Evaluation must compare model-produced records with human-reviewed, source-grounded reference annotations.
+
+This pilot is a quality gate before cross-conversation relationship extraction and synthesis. It does not establish that MOSAIC understands every conversation domain or that a small sample is statistically representative.
+
+## 2. Scope
+
+Evaluate the existing episode-level outputs:
+
+- episode summaries, intent summaries, and topic labels;
+- interaction observations;
+- speaker-attributed assertions;
+- observable reasoning/strategy observations;
+- decisions and their states;
+- knowledge candidates;
+- open questions;
+- message and attachment evidence references.
+
+Operational properties such as resumability, idempotency, and permission enforcement remain covered by the SI-05 and existing system tests. The evaluation report may consume their test results, but this project must not duplicate the semantic archive worker.
+
+### Non-goals for the pilot
+
+- No cross-conversation synthesis or graph mutation.
+- No automatic knowledge promotion or changes to user-confirmed knowledge.
+- No model fine-tuning, paid API, cloud evaluation service, or mandatory new dependency.
+- No LLM judge as the authoritative grader.
+- No dashboard or annotation web application.
+- No vector database or new evaluation database.
+- No arbitrary code execution from imported data.
+- No committing real conversations, private annotations, raw model outputs, secrets, or personal source excerpts.
+
+## 3. Evaluation invariants
+
+1. Every reference case identifies one canonical conversation and one deterministic episode.
+2. Each case records a SHA-256 fingerprint of its source artifact and a versioned annotation schema.
+3. Every reference record has at least one evidence locator.
+4. Message evidence must resolve within the selected episode; attachment evidence must resolve to an extraction linked to a message in that episode.
+5. Exact evidence spans must be present verbatim in the referenced source text. Any normalization policy must be explicit and tested; the initial implementation uses strict substring matching.
+6. Speaker attribution is explicit. Use the canonical `unknown` role when the source does not establish attribution.
+7. Explicit and inferred interpretations remain distinct. A model-generated or annotator-inferred statement is never relabelled as source-explicit.
+8. Assertions describe what a speaker said; they do not prove the proposition is true.
+9. Human reference annotations are created before the reviewer sees the model output. A subset receives independent second review and adjudication.
+10. Holdout cases are adjudicated and are not used for prompt or pipeline development.
+11. Dataset splits are conversation-level. Episodes from one conversation must never cross development and holdout splits.
+12. Evaluation is read-only with respect to operational semantic runs and knowledge records.
+13. Evaluation runs record dataset, annotation schema, evaluator, prompt, pipeline, model and output identities where available.
+14. Reports disclose sample counts, missing metadata, uncertainty, and limitations. Do not publish an unqualified model ranking from a small sample.
+15. Private data stays under the ignored local data directory. Committed fixtures must be synthetic and safe to publish.
+
+## 4. Pilot dataset
+
+Start with 24 permissioned conversations and approximately 48–72 selected episodes. Sampling is stratified across:
+
+| Category | Conversation target | Representative content |
+|---|---:|---|
+| Technical problem-solving | 4 | Objectives, constraints, alternatives, trade-offs |
+| Conceptual learning | 4 | Questions, explanations, misconceptions, corrections |
+| Research | 4 | Claims, evidence, uncertainty, findings |
+| Debugging | 4 | Failures, hypotheses, tests, outcomes |
+| Planning | 4 | Objectives, alternatives, decisions, open questions |
+| Everyday conversations | 4 | Preferences, factual statements, practical decisions |
+
+Initial split: 12 development conversations and 12 holdout conversations, balanced by category. This is a pilot-sized diagnostic split, not a statistically powered benchmark. Once holdout results guide development, that holdout is considered consumed; a later release gate needs a newly reserved or newly collected holdout.
+
+Use real, permitted conversations only on the local machine. Public fixtures must be synthetic and must not be reconstructed from private chats.
+
+## 5. Human annotation protocol
+
+### 5.1 Blind first pass
+
+The first annotator reads the original conversation and selected episode without seeing MOSAIC's semantic output. They record:
+
+- the episode's objective and relevant constraints;
+- important interaction events and questions;
+- claims/assertions and the actual speaker;
+- corrections, decisions, alternatives and outcomes;
+- important knowledge candidates and unresolved questions;
+- explicit versus inferred interpretation;
+- exact message or attachment evidence spans;
+- important information that is absent or that should not be inferred.
+
+### 5.2 Review and adjudication
+
+A second reviewer independently reviews a subset. Disagreements are resolved and recorded. A case is `adjudicated` only after at least two distinct reviewer IDs have participated; one-reviewer cases may be marked `reviewed` but cannot enter holdout evaluation.
+
+When only one reviewer is available, the development pilot can proceed with that limitation disclosed. Do not claim inter-annotator agreement unless independent labels exist and agreement has actually been calculated.
+
+### 5.3 Annotation record
+
+Each reference record contains:
+
+- stable annotation ID;
+- record type matching an existing semantic output category;
+- concise content;
+- explicit/inferred class;
+- speaker role when attribution applies;
+- category/state label when relevant;
+- importance: critical, important, or supplementary;
+- one or more typed source evidence locators.
+
+A case contains a local conversation ID, episode number, source SHA-256, dataset split, reviewer IDs and review state. Annotation metadata must not contain raw conversation text unless that text is itself a required evidence excerpt. Keep the dataset private.
+
+## 6. Dataset and split rules
+
+The annotation schema is versioned independently from the semantic output schema. An annotation format change must be explicit and must not silently reinterpret older datasets.
+
+Required validations:
+
+- unique case IDs and record IDs;
+- non-empty, well-formed source SHA-256 values;
+- unique reviewer IDs;
+- valid typed evidence locators;
+- evidence IDs restricted to the selected episode;
+- exact evidence spans present in source text;
+- attachments linked to at least one message in the selected episode;
+- consistent split and source fingerprint for all cases belonging to one conversation;
+- holdout cases are adjudicated;
+- no duplicate conversation assignment across splits.
+
+Private dataset default location: `data/evaluation/semantic/`. The repository's `data/` ignore rule must continue to exclude this directory. Only synthetic fixtures may live under tracked `evals/semantic/fixtures/` or `tests/fixtures/`.
+
+## 7. Metrics
+
+Separate deterministic metrics from human-judged semantic quality.
+
+### 7.1 Structural correctness
+
+- JSON parse and schema validation rates;
+- required-field completeness;
+- invalid enums and identifiers;
+- duplicate references and malformed typed locators.
+
+### 7.2 Evidence correctness
+
+- evidence-reference validity;
+- exact-span fidelity;
+- evidence precision: whether cited evidence actually supports the associated record;
+- evidence coverage: whether required evidence was captured;
+- speaker attribution accuracy.
+
+Reference and predicted evidence must be checked against canonical source data, not merely trusted because a model returned an identifier.
+
+### 7.3 Semantic correctness
+
+- per-record-category precision, recall and F1;
+- interaction/event label accuracy;
+- explicit-versus-inferred classification;
+- decision-state accuracy;
+- important-information coverage;
+- unsupported inference rate;
+- duplicate observation rate;
+- summary fidelity and coverage using a documented human rubric.
+
+The first implementation must not pretend that lexical overlap alone establishes semantic equivalence. Any non-exact semantic match needs human adjudication or a separately validated matching method. An LLM judge may suggest cases for review but is not the authoritative evaluator.
+
+### 7.4 Operational measures
+
+- inference and evaluation duration;
+- input/output size and resource use where available;
+- run failures and recoveries;
+- repeat-run consistency;
+- cost is reported as local resource consumption, not fabricated monetary estimates.
+
+Report per-category and aggregate results with denominators and raw error examples. Report macro-averaged metrics where category sizes differ.
+
+## 8. Provisional pilot gates
+
+These are initial engineering targets, not measured results or universal guarantees:
+
+| Measure | Pilot target |
+|---|---:|
+| Output schema validity | 100% |
+| Evidence references resolve | 100% |
+| Exact quotation fidelity | 100% |
+| Critical speaker misattributions | 0 |
+| Critical privacy or permission violations | 0 |
+| Explicit/inferred classification macro-F1 | ≥ 0.85 |
+| Important-information recall | ≥ 0.80 |
+| High-impact unsupported conclusions | 0 |
+
+A high aggregate score cannot hide a critical provenance, attribution, or privacy failure. Small-sample uncertainty and every critical error must remain visible. Any threshold change requires a written rationale and a new evaluator/configuration version.
+
+## 9. Architecture
+
+Keep the evaluator as a small Python package inside the existing modular monolith:
+
+```text
+src/mosaic/evaluation/
+    __init__.py
+    contracts.py       # strict Pydantic reference-data contracts
+    annotations.py     # bounded local dataset loading and source checks
+    matching.py        # explicit, auditable reference/prediction matching
+    metrics.py         # deterministic metric calculations
+    reporting.py       # machine-readable and human-readable reports
+    runner.py          # evaluation orchestration; read-only
+```
+
+CLI entry point will be `mosaic-eval-semantic`. The evaluator must work offline and must not invoke Ollama. It reads saved semantic outputs; it does not create inference jobs.
+
+Local annotations remain outside Git. Synthetic fixtures demonstrate the format and test edge cases without exposing user material.
+
+## 10. Delivery milestones
+
+| Milestone | Scope | Exit condition |
+|---|---|---|
+| EV-01 | This specification, invariants, privacy rules, metrics and gates | Scope and acceptance rules are explicit |
+| EV-02 | Strict annotation contracts, dataset manifest and validators | Invalid locators, spans, split leakage and unreviewed holdout are rejected |
+| EV-03 | Deterministic evidence checks, matching and metrics | Known synthetic cases produce exact expected results |
+| EV-04 | Read-only integration with stored semantic runs | Existing runs can be evaluated without inference or database mutation |
+| EV-05 | Local human-reviewed 24-conversation pilot | Baseline report and prioritised failure analysis exist |
+| EV-06 | Refinement and protected evaluation | Gates pass or remaining blockers are documented; consumed holdout is not reused |
+
+### Initial implementation task order
+
+1. Add strict Pydantic contracts for reference evidence, records, cases and datasets.
+2. Add a local dataset loader with a documented size limit and clear validation errors.
+3. Add deterministic source evidence validation for message and attachment references.
+4. Add synthetic fixtures and negative tests for invalid locators, fabricated spans, attribution omissions, split leakage and holdout review state.
+5. Add matching and metric contracts only after deciding how human review will adjudicate semantic equivalence.
+
+## 11. Verification requirements
+
+Each code slice must pass the repository's established loop:
+
+`typecheck → lint → unit/integration tests → runtime checks where applicable`.
+
+For this offline evaluation package, minimum checks are:
+
+- Ruff lint;
+- mypy strict type checking;
+- pytest, including negative and boundary cases;
+- Python bytecode compilation;
+- Python 3.11, 3.12 and 3.13 CI matrix.
+
+No milestone is complete based on files merely being written. Record exact CI run links, test counts and warnings in implementation status.
+
+## 12. Adversarial review
+
+Before accepting each milestone, review from three perspectives:
+
+- **Security attacker:** Can imported text, paths, malformed JSON, hostile attachment metadata or oversized datasets cause unsafe access, data leakage or resource exhaustion?
+- **Constrained local user:** Does the workflow remain usable offline, on a modest machine, and without paid APIs?
+- **Future maintainer:** Are dataset versions, evaluator behavior, source fingerprints, split rules and failure reasons explicit enough to reproduce a result six months later?
+
+Prefer deleting complexity over adding generic frameworks. No new dependency is justified for the initial contracts and deterministic validation.
