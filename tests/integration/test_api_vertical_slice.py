@@ -1008,7 +1008,7 @@ def test_episode_analysis_requires_strategy_permission(
         headers={"Idempotency-Key": "si03-strategy-check-0001"},
     )
     assert response.status_code == 403
-    assert "strategy analysis is disabled" in response.json()["detail"]
+    assert "strategy analysis is disabled" in response.json()["detail"].lower()
     assert client.get("/api/v1/knowledge").json() == []
 
 
