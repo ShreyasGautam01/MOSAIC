@@ -90,3 +90,55 @@ def test_episode_prompt_redacts_secrets_before_model_input() -> None:
     assert "[REDACTED:github_token]" in prompt
     assert report["redactions_count"] == 1
     assert report["detected_secret_types"] == ["github_token"]
+
+def test_episode_prompt_includes_redacted_attachment_text_and_provenance() -> None:
+    secret = "ghp_" + "B" * 36
+    attachments = [{
+        "asset_id": "asset-1",
+        "extraction_id": "extraction-1",
+        "original_name": "reference.txt",
+        "extension": ".txt",
+        "extraction_status": "extracted",
+        "message_ids": ["m1"],
+        "extracted_text": f"Use this definition: WAL means write-ahead logging. {secret}",
+        "text_sha256": "a" * 64,
+        "extractor_name": "fixture",
+        "extractor_version": "1",
+    }]
+    prompt, report = build_episode_analysis_prompt(
+        _conversation(), _episode(), include_strategies=False, attachments=attachments
+    )
+
+    assert "WAL means write-ahead logging" in prompt
+    assert "asset-1" in prompt
+    assert "extraction-1" in prompt
+    assert secret not in prompt
+    assert "[REDACTED:github_token]" in prompt
+    assert report["attachment_count"] == 1
+    assert report["attachment_redactions_count"] == 1
+
+
+def test_episode_prompt_rejects_attachment_linked_outside_episode() -> None:
+    attachment = {
+        "asset_id": "asset-outside",
+        "extraction_id": "extraction-outside",
+        "message_ids": ["m3"],
+        "extracted_text": "This belongs to another episode.",
+    }
+    with pytest.raises(ValueError, match="not linked to a selected source message"):
+        build_episode_analysis_prompt(
+            _conversation(), _episode(), include_strategies=False, attachments=[attachment]
+        )
+
+
+def test_episode_prompt_rejects_oversized_attachment_without_silent_truncation() -> None:
+    attachment = {
+        "asset_id": "asset-large",
+        "extraction_id": "extraction-large",
+        "message_ids": ["m1"],
+        "extracted_text": "x" * 12_001,
+    }
+    with pytest.raises(ValueError, match="exceeds the 12000-character prompt limit"):
+        build_episode_analysis_prompt(
+            _conversation(), _episode(), include_strategies=False, attachments=[attachment]
+        )

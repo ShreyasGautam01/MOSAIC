@@ -1122,3 +1122,482 @@ def test_episode_analysis_cors_allows_idempotency_header(client) -> None:
     assert response.status_code == 200
     allowed_headers = response.headers.get("access-control-allow-headers", "").lower()
     assert "idempotency-key" in allowed_headers
+
+def _set_current_attachment_extractor(client, conversation_id: str, version: str) -> None:
+    import json
+
+    database = client.app.state.database
+    workspace_id = client.app.state.workspace_id
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT s.id,s.metadata_json
+               FROM source_artifacts s
+               JOIN conversations c ON c.source_artifact_id=s.id
+               WHERE c.id=? AND c.workspace_id=?""",
+            (conversation_id, workspace_id),
+        ).fetchone()
+        assert source is not None
+        metadata = json.loads(source["metadata_json"])
+        metadata["attachment_extraction"] = {
+            "extractor_name": "fixture-extractor",
+            "extractor_version": version,
+        }
+        connection.execute(
+            "UPDATE source_artifacts SET metadata_json=? WHERE id=?",
+            (json.dumps(metadata), source["id"]),
+        )
+
+
+def _seed_attachment_text(
+    client,
+    conversation_id: str,
+    message_id: str,
+    *,
+    asset_id: str,
+    extraction_id: str,
+    extracted_text: str,
+    extractor_version: str = "fixture-v1",
+    original_name: str = "notes.txt",
+) -> None:
+    import hashlib
+
+    database = client.app.state.database
+    workspace_id = client.app.state.workspace_id
+    now = "2026-12-26T00:00:00+00:00"
+    payload_hash = hashlib.sha256(asset_id.encode("utf-8")).hexdigest()
+    text_hash = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+    reference_key = hashlib.sha256(
+        f"{conversation_id}:{message_id}:{asset_id}".encode("utf-8")
+    ).hexdigest()
+    with database.transaction() as connection:
+        source = connection.execute(
+            """SELECT source_artifact_id FROM conversations
+               WHERE id=? AND workspace_id=?""",
+            (conversation_id, workspace_id),
+        ).fetchone()
+        assert source is not None
+        source_artifact_id = str(source["source_artifact_id"])
+        connection.execute(
+            """INSERT INTO attachment_assets(
+                id,workspace_id,source_artifact_id,archive_path,asset_key,
+                original_name,extension,byte_size,sha256,zip_crc32,
+                catalog_version,catalogued_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                asset_id, workspace_id, source_artifact_id,
+                f"{asset_id}.dat", f"{asset_id}.dat", original_name, ".txt",
+                len(extracted_text.encode("utf-8")), payload_hash, 0,
+                "fixture-catalog-v1", now,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO attachment_extractions(
+                id,workspace_id,sha256,effective_extension,extractor_name,
+                extractor_version,extraction_status,extracted_text,text_sha256,
+                character_count,is_truncated,error_code,metadata_json,extracted_at
+            ) VALUES (?,?,?,?,?,?,'extracted',?,?,?,0,NULL,'{}',?)""",
+            (
+                extraction_id, workspace_id, payload_hash, ".txt",
+                "fixture-extractor", extractor_version, extracted_text,
+                text_hash, len(extracted_text), now,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO attachment_asset_extractions(
+                id,workspace_id,source_artifact_id,asset_id,extraction_id,
+                extractor_version,effective_extension,linked_at
+            ) VALUES (?,?,?,?,?,?,?,?)""",
+            (
+                f"link-{asset_id}", workspace_id, source_artifact_id,
+                asset_id, extraction_id, extractor_version, ".txt", now,
+            ),
+        )
+        connection.execute(
+            """INSERT INTO attachment_references(
+                id,workspace_id,source_artifact_id,reference_key,reference_type,
+                asset_id,metadata_id,conversation_id,message_id,
+                provider_conversation_id,provider_message_id,archive_entry_path,
+                raw_reference,normalized_asset_key,asset_resolution_status,
+                message_resolution_status,resolver_version,evidence_json,created_at
+            ) VALUES (?,?,?,?,'message_pointer',?,NULL,?,?,?,?,?,?,?,
+                      'resolved','resolved','fixture-resolver-v1','{}',?)""",
+            (
+                f"reference-{asset_id}", workspace_id, source_artifact_id,
+                reference_key, asset_id, conversation_id, message_id,
+                "conv-1", message_id, f"{asset_id}.dat", asset_id,
+                f"{asset_id}.dat", asset_id, now,
+            ),
+        )
+
+
+def _enable_episode_semantics(client, *, attachment_index: bool = False) -> None:
+    response = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": True,
+            "allow_attachment_index": attachment_index,
+            "allow_derive": True,
+            "allow_strategy_analysis": True,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_episode_preview_uses_only_current_episode_attachment_text_without_index_permission(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episodes = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"]
+    first_user_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[0]["message_ids"] and item["role"] == "user"
+    )
+    later_user_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[1]["message_ids"] and item["role"] == "user"
+    )
+    secret = "ghp_" + "A" * 36
+    _seed_attachment_text(
+        client, conversation_id, first_user_id,
+        asset_id="asset-current", extraction_id="extract-current",
+        extracted_text=f"Current attachment evidence: WAL means write-ahead logging. Token {secret}",
+        original_name="current-notes.txt",
+    )
+    _seed_attachment_text(
+        client, conversation_id, first_user_id,
+        asset_id="asset-stale", extraction_id="extract-stale",
+        extracted_text="STALE_EXTRACTOR_TEXT",
+        extractor_version="fixture-v0",
+        original_name="stale-notes.txt",
+    )
+    _seed_attachment_text(
+        client, conversation_id, later_user_id,
+        asset_id="asset-other-episode", extraction_id="extract-other-episode",
+        extracted_text="OTHER_EPISODE_ATTACHMENT_TEXT",
+        original_name="later-notes.txt",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+    _enable_episode_semantics(client, attachment_index=False)
+
+    async def fake_analyse(settings, prompt):
+        assert "Current attachment evidence: WAL means write-ahead logging." in prompt
+        assert secret not in prompt
+        assert "[REDACTED:github_token]" in prompt
+        assert "STALE_EXTRACTOR_TEXT" not in prompt
+        assert "OTHER_EPISODE_ATTACHMENT_TEXT" not in prompt
+        assert "asset-current" in prompt
+        assert "extract-current" in prompt
+        return __import__(
+            "mosaic.semantic.contracts", fromlist=["EpisodeAnalysisSubmission"]
+        ).EpisodeAnalysisSubmission(episode_summary="The episode contains one linked document.")
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis-preview"
+    )
+    assert response.status_code == 200, response.text
+    report = response.json()["redaction_report"]
+    assert report["attachment_count"] == 1
+    assert report["attachment_redactions_count"] == 1
+    assert report["attachment_source_report"]["included_asset_count"] == 1
+    assert report["attachment_source_report"]["excluded_reference_count"] == 1
+
+
+def test_episode_analysis_persists_exact_attachment_evidence(client, chatgpt_zip, monkeypatch) -> None:
+    from mosaic.semantic.contracts import (
+        EpisodeAnalysisSubmission,
+        EvidenceReference,
+        SemanticAssertion,
+    )
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
+    user_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "user"
+    )
+    assistant_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "assistant"
+    )
+    _seed_attachment_text(
+        client, conversation_id, user_message_id,
+        asset_id="asset-cited", extraction_id="extract-cited",
+        extracted_text="The attached glossary defines WAL as write-ahead logging.",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+
+    async def fake_analyse(settings, prompt):
+        assert "write-ahead logging" in prompt
+        return EpisodeAnalysisSubmission(
+            episode_summary="The assistant uses the attached glossary.",
+            assertions=[SemanticAssertion(
+                assertion_text="The glossary defines WAL.",
+                speaker_role="assistant",
+                speech_act="reported",
+                evidence=[
+                    EvidenceReference(
+                        source_type="message",
+                        message_id=assistant_message_id,
+                        stance="context_only",
+                    ),
+                    EvidenceReference(
+                        source_type="attachment_text",
+                        attachment_asset_id="asset-cited",
+                        attachment_extraction_id="extract-cited",
+                        exact_span="write-ahead logging",
+                        stance="supports",
+                    ),
+                ],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si04-attachment-save-0001"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["semantic_evidence_count"] == 2
+
+    with client.app.state.database.connect() as connection:
+        evidence = connection.execute(
+            """SELECT e.source_type,e.attachment_link_id,e.exact_span,
+                      l.asset_id,l.extraction_id
+               FROM semantic_observation_evidence e
+               LEFT JOIN attachment_asset_extractions l ON l.id=e.attachment_link_id
+               JOIN semantic_observations o ON o.id=e.semantic_observation_id
+               WHERE o.semantic_run_id=? AND e.source_type='attachment_text'""",
+            (response.json()["semantic_run_id"],),
+        ).fetchone()
+    assert evidence is not None
+    assert evidence["attachment_link_id"] == "link-asset-cited"
+    assert evidence["asset_id"] == "asset-cited"
+    assert evidence["extraction_id"] == "extract-cited"
+    assert evidence["exact_span"] == "write-ahead logging"
+
+
+def test_episode_analysis_rejects_attachment_from_another_episode(client, chatgpt_zip, monkeypatch) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episodes = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"]
+    assistant_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[0]["message_ids"] and item["role"] == "assistant"
+    )
+    later_user_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[1]["message_ids"] and item["role"] == "user"
+    )
+    _seed_attachment_text(
+        client, conversation_id, later_user_id,
+        asset_id="asset-wrong-episode", extraction_id="extract-wrong-episode",
+        extracted_text="Wrong episode source text.",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+
+    async def fake_analyse(settings, prompt):
+        return EpisodeAnalysisSubmission(
+            episode_summary="Fabricated cross-episode evidence.",
+            assertions=[SemanticAssertion(
+                assertion_text="This must be rejected.",
+                speaker_role="assistant",
+                speech_act="reported",
+                evidence=[
+                    EvidenceReference(
+                        source_type="message",
+                        message_id=assistant_message_id,
+                    ),
+                    EvidenceReference(
+                        source_type="attachment_text",
+                        attachment_asset_id="asset-wrong-episode",
+                        attachment_extraction_id="extract-wrong-episode",
+                        exact_span="Wrong episode source text.",
+                    ),
+                ],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si04-wrong-episode-0001"},
+    )
+    assert response.status_code == 422
+    assert "selected episode" in response.json()["detail"].lower()
+    with client.app.state.database.connect() as connection:
+        count = connection.execute("SELECT COUNT(*) FROM semantic_runs").fetchone()[0]
+    assert count == 0
+
+
+def test_episode_analysis_rejects_stale_attachment_extractor_version(client, chatgpt_zip, monkeypatch) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
+    user_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "user"
+    )
+    assistant_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "assistant"
+    )
+    _seed_attachment_text(
+        client, conversation_id, user_message_id,
+        asset_id="asset-stale-only", extraction_id="extract-stale-only",
+        extracted_text="Stale extraction text.",
+        extractor_version="fixture-v0",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+
+    async def fake_analyse(settings, prompt):
+        assert "Stale extraction text." not in prompt
+        return EpisodeAnalysisSubmission(
+            episode_summary="Stale evidence must not be accepted.",
+            assertions=[SemanticAssertion(
+                assertion_text="Cites a stale extraction.",
+                speaker_role="assistant",
+                speech_act="reported",
+                evidence=[
+                    EvidenceReference(source_type="message", message_id=assistant_message_id),
+                    EvidenceReference(
+                        source_type="attachment_text",
+                        attachment_asset_id="asset-stale-only",
+                        attachment_extraction_id="extract-stale-only",
+                        exact_span="Stale extraction text.",
+                    ),
+                ],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si04-stale-extractor-0001"},
+    )
+    assert response.status_code == 422
+    assert "current extraction" in response.json()["detail"].lower()
+
+
+def test_attachment_text_change_invalidates_episode_analysis_idempotency(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    import hashlib
+
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episode = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"][0]
+    user_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episode["message_ids"] and item["role"] == "user"
+    )
+    _seed_attachment_text(
+        client, conversation_id, user_message_id,
+        asset_id="asset-hash", extraction_id="extract-hash",
+        extracted_text="Initial attachment content.",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+    calls = {"count": 0}
+
+    async def fake_analyse(settings, prompt):
+        calls["count"] += 1
+        return EpisodeAnalysisSubmission(episode_summary="A run tied to attachment input.")
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    url = f"/api/v1/conversations/{conversation_id}/episodes/1/analysis"
+    headers = {"Idempotency-Key": "si04-attachment-hash-0001"}
+    first = client.post(url, headers=headers)
+    assert first.status_code == 200, first.text
+
+    replacement_text = "Attachment content changed after the first run."
+    text_hash = hashlib.sha256(replacement_text.encode("utf-8")).hexdigest()
+    with client.app.state.database.transaction() as connection:
+        connection.execute(
+            """UPDATE attachment_extractions
+               SET extracted_text=?,text_sha256=?,character_count=?
+               WHERE id='extract-hash'""",
+            (replacement_text, text_hash, len(replacement_text)),
+        )
+    replay = client.post(url, headers=headers)
+    assert replay.status_code == 409
+    assert "different episode input" in replay.json()["detail"].lower()
+    assert calls["count"] == 1
+
+
+def test_episode_analysis_rechecks_attachment_episode_link_inside_persistence_transaction(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    conversation = client.get(f"/api/v1/conversations/{conversation_id}").json()
+    episodes = client.get(f"/api/v1/conversations/{conversation_id}/report").json()["episodes"]
+    user_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[0]["message_ids"] and item["role"] == "user"
+    )
+    assistant_message_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[0]["message_ids"] and item["role"] == "assistant"
+    )
+    later_user_id = next(
+        item["id"] for item in conversation["messages"]
+        if item["id"] in episodes[1]["message_ids"] and item["role"] == "user"
+    )
+    _seed_attachment_text(
+        client, conversation_id, user_message_id,
+        asset_id="asset-toc-tou", extraction_id="extract-toc-tou",
+        extracted_text="Current attachment evidence text.",
+    )
+    _set_current_attachment_extractor(client, conversation_id, "fixture-v1")
+
+    async def fake_analyse(settings, prompt):
+        with client.app.state.database.transaction() as connection:
+            connection.execute(
+                "UPDATE attachment_references SET message_id=? WHERE asset_id=?",
+                (later_user_id, "asset-toc-tou"),
+            )
+        return EpisodeAnalysisSubmission(
+            episode_summary="The source relationship changes while analysis runs.",
+            assertions=[SemanticAssertion(
+                assertion_text="Cites the attachment.",
+                speaker_role="assistant",
+                speech_act="reported",
+                evidence=[
+                    EvidenceReference(source_type="message", message_id=assistant_message_id),
+                    EvidenceReference(
+                        source_type="attachment_text",
+                        attachment_asset_id="asset-toc-tou",
+                        attachment_extraction_id="extract-toc-tou",
+                        exact_span="Current attachment evidence text.",
+                    ),
+                ],
+            )],
+        )
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si04-toc-tou-0001"},
+    )
+    assert response.status_code == 422
+    assert "does not resolve" in response.json()["detail"].lower()
+    with client.app.state.database.connect() as connection:
+        count = connection.execute("SELECT COUNT(*) FROM semantic_runs").fetchone()[0]
+    assert count == 0
