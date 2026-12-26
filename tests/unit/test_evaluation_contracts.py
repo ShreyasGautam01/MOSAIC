@@ -351,7 +351,7 @@ def test_dataset_loader_enforces_manifest_size_limit(tmp_path: Path) -> None:
 def test_dataset_loader_rejects_duplicate_json_keys(tmp_path: Path) -> None:
     manifest = tmp_path / "duplicate-keys.json"
     manifest.write_text('{"dataset_id": "first", "dataset_id": "second"}', encoding="utf-8")
-    with pytest.raises(EvaluationDatasetLoadError, match="duplicate JSON object keys"):
+    with pytest.raises(EvaluationDatasetLoadError, match="duplicate object keys"):
         load_dataset_manifest(manifest)
 
 
