@@ -1027,3 +1027,86 @@ def test_episode_analysis_idempotency_key_cannot_be_reused_for_different_episode
         headers=headers,
     )
     assert second.status_code == 409
+
+
+def test_episode_analysis_requires_local_storage_permission(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    updated = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": False,
+            "allow_index": True,
+            "allow_attachment_index": False,
+            "allow_derive": True,
+            "allow_strategy_analysis": True,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert updated.status_code == 200
+
+    def unexpected_call(*args, **kwargs):
+        raise AssertionError("The local model must not run without storage permission")
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", unexpected_call)
+    response = client.post(
+        f"/api/v1/conversations/{conversation_id}/episodes/1/analysis",
+        headers={"Idempotency-Key": "si03-storage-denied-0001"},
+    )
+    assert response.status_code == 403
+    assert "storage permission" in response.json()["detail"].lower()
+    assert client.get("/api/v1/knowledge").json() == []
+
+
+def test_episode_analysis_idempotency_hash_tracks_strategy_permission(
+    client, chatgpt_zip, monkeypatch
+) -> None:
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission
+
+    _import_zip(client, chatgpt_zip)
+    conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
+    calls = {"count": 0}
+
+    async def fake_analyse(settings, prompt):
+        calls["count"] += 1
+        return EpisodeAnalysisSubmission(episode_summary="A minimal semantic result.")
+
+    monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)
+    url = f"/api/v1/conversations/{conversation_id}/episodes/1/analysis"
+    headers = {"Idempotency-Key": "si03-strategy-config-0001"}
+    first = client.post(url, headers=headers)
+    assert first.status_code == 200, first.text
+
+    updated = client.put(
+        "/api/v1/settings/providers/chatgpt/permissions",
+        json={
+            "allow_store": True,
+            "allow_index": True,
+            "allow_attachment_index": False,
+            "allow_derive": True,
+            "allow_strategy_analysis": False,
+            "allow_cross_provider_transfer": False,
+        },
+    )
+    assert updated.status_code == 200
+
+    replay = client.post(url, headers=headers)
+    assert replay.status_code == 409
+    assert "different episode input" in replay.json()["detail"].lower()
+    assert calls["count"] == 1
+
+
+def test_episode_analysis_cors_allows_idempotency_header(client) -> None:
+    response = client.options(
+        "/api/v1/conversations/example/episodes/1/analysis",
+        headers={
+            "Origin": "http://127.0.0.1:5173",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "idempotency-key",
+        },
+    )
+    assert response.status_code == 200
+    allowed_headers = response.headers.get("access-control-allow-headers", "").lower()
+    assert "idempotency-key" in allowed_headers

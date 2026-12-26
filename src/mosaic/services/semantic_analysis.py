@@ -5,19 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import uuid
 from contextlib import closing
 from typing import Any
 
 from mosaic.db.database import Database
 from mosaic.repositories import json_compact, new_id, utc_now
 from mosaic.semantic.contracts import (
-    DecisionObservation,
     EpisodeAnalysisSubmission,
     EvidenceReference,
-    InteractionObservation,
-    ReasoningObservation,
-    SemanticAssertion,
     validate_episode_evidence,
 )
 
@@ -40,7 +35,12 @@ def episode_id_for(conversation_id: str, message_ids: list[str]) -> str:
     return f"ep_{digest}"
 
 
-def semantic_input_hash(conversation: dict[str, Any], episode: dict[str, Any]) -> str:
+def semantic_input_hash(
+    conversation: dict[str, Any],
+    episode: dict[str, Any],
+    *,
+    include_strategies: bool = False,
+) -> str:
     messages_by_id = {
         str(message["id"]): message for message in conversation.get("messages", [])
     }
@@ -64,6 +64,7 @@ def semantic_input_hash(conversation: dict[str, Any], episode: dict[str, Any]) -
         "segmentation_version": SEGMENTATION_VERSION,
         "prompt_version": PROMPT_VERSION,
         "schema_version": "1.0",
+        "include_strategies": bool(include_strategies),
         "messages": ordered_messages,
     }
     return hashlib.sha256(json_compact(payload).encode("utf-8")).hexdigest()
@@ -312,12 +313,14 @@ def persist_episode_analysis(
             raise LookupError("Conversation not found")
 
         provider_policy = connection.execute(
-            """SELECT allow_derive,allow_strategy_analysis
+            """SELECT allow_store,allow_derive,allow_strategy_analysis
                FROM provider_policies
                WHERE workspace_id=? AND provider=? AND product='consumer_chat'""",
             (workspace_id, conversation_row["provider"]),
         ).fetchone()
-        if not provider_policy or not provider_policy["allow_derive"]:
+        if not provider_policy or not provider_policy["allow_store"]:
+            raise PermissionError("Local storage permission is disabled for this source")
+        if not provider_policy["allow_derive"]:
             raise PermissionError("Semantic derivation is disabled for this source")
         if (
             analysis.reasoning_observations
@@ -549,7 +552,7 @@ def persist_episode_analysis(
                     item_data["canonical_text"],
                     item_data["description"],
                     item_data["interpretation_class"],
-                    analysis.schema_version,
+                    PROMPT_VERSION,
                     json_compact({
                         "strategy_labels": item_data.get("strategy_labels", []),
                         "episode_id": episode_id,
