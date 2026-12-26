@@ -397,7 +397,6 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
                 database,
                 workspace_id=current_workspace,
                 conversation_id=conversation_id,
-                conversation=conversation,
                 episode=episode,
                 analysis=analysis,
                 idempotency_key=idempotency_key,
