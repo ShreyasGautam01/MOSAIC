@@ -67,9 +67,15 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Local manifest loading is offline and read-only. Reads are bounded to 10 MiB, duplicate JSON object keys are rejected, and validation errors do not echo source payloads or local file paths.
 - Public test data is synthetic. Real transcripts and private annotations remain under the ignored local `data/evaluation/semantic/` directory.
 
+### Implemented (EV-03)
+- EV-03 adds deterministic normalization of persisted episode-analysis outputs into stable, typed prediction records. It retains the semantic run ID, source fingerprint, model/prompt/segmentation metadata, and canonical output hash.
+- EV-03 requires explicit complete two-reviewer adjudication links for semantic equivalence. Links are one-to-one and cannot cross record types; unmatched reference/prediction records become false negatives/false positives.
+- EV-03 calculates per-record-type and aggregate precision/recall/F1, macro-F1, speaker attribution accuracy, explicit/inferred accuracy, per-label accuracy, evidence-locator precision/recall, source-resolvability, and exact-span validity. Experiment evidence remains explicitly unverifiable until its own resolver is implemented.
+- The evaluation engine is pure in-memory computation over supplied source text and saved outputs. It does not invoke models, query the database, access the filesystem, or mutate knowledge.
+
 ### Remaining limitations
-- Semantic record matching and evaluation metrics are not implemented yet.
-- No CLI, saved evaluation-run/report contract, or integration with stored semantic runs exists yet.
+- No evaluation CLI or integration with stored semantic runs exists yet.
+- No CLI or integration with stored semantic runs exists yet. The current scorecard is an in-memory report contract and is not persisted.
 - No real-conversation pilot has been annotated or evaluated. Provisional targets in the evaluation plan are not measured results.
 - The evaluator does not invoke Ollama and does not modify operational semantic records or knowledge.
 
