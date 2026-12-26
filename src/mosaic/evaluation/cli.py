@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections import Counter
 from contextlib import closing
@@ -139,6 +140,15 @@ def _build_parser() -> argparse.ArgumentParser:
     episodes.add_argument("--database", type=Path, default=None)
     episodes.add_argument("--workspace-id", required=True)
     episodes.add_argument("--limit", type=int, default=50)
+
+    runs = commands.add_parser(
+        "runs",
+        help="List completed saved semantic runs for explicit case-to-run mapping.",
+    )
+    runs.add_argument("--database", type=Path, default=None)
+    runs.add_argument("--workspace-id", required=True)
+    runs.add_argument("--conversation-id", default=None)
+    runs.add_argument("--limit", type=int, default=100)
 
     prepare = commands.add_parser(
         "prepare",
@@ -280,6 +290,90 @@ def _run_episodes(database_path: Path, *, workspace_id: str, limit: int) -> int:
     return 0
 
 
+
+
+def _run_saved_runs(
+    database_path: Path,
+    *,
+    workspace_id: str,
+    conversation_id: str | None,
+    limit: int,
+) -> int:
+    """List completed semantic runs without reading or printing output content."""
+
+    if limit < 1 or limit > 1_000:
+        raise ValueError("Saved-run inventory limit must be between 1 and 1000")
+    database = Database(database_path)
+    with closing(database.connect()) as connection:
+        connection.execute("PRAGMA query_only = ON")
+        rows = connection.execute(
+            """SELECT
+                   sr.id,sr.conversation_id,sr.episode_id,sr.status,sr.created_at,
+                   sr.model_label,sr.model_version,sr.prompt_version,
+                   sr.segmentation_version,sr.output_hash,
+                   c.title,c.provider,
+                   ep.title AS episode_title,ep.metadata_json,
+                   s.retention_state,s.parse_status
+               FROM semantic_runs sr
+               JOIN conversations c
+                 ON c.id=sr.conversation_id AND c.workspace_id=sr.workspace_id
+               JOIN episodes ep
+                 ON ep.id=sr.episode_id AND ep.conversation_id=sr.conversation_id
+               JOIN source_artifacts s
+                 ON s.id=c.source_artifact_id AND s.workspace_id=c.workspace_id
+               WHERE sr.workspace_id=?
+                 AND (? IS NULL OR sr.conversation_id=?)
+               ORDER BY sr.created_at DESC,sr.id
+               LIMIT ?""",
+            (workspace_id, conversation_id, conversation_id, limit * 5),
+        ).fetchall()
+
+    policies_by_provider: dict[str, dict[str, bool]] = {}
+    listed = 0
+    excluded = 0
+    print("Eligible completed semantic runs")
+    for row in rows:
+        provider = str(row["provider"] or "")
+        policy = policies_by_provider.get(provider)
+        if policy is None:
+            policy = get_policy_flags(database, workspace_id, provider)
+            policies_by_provider[provider] = policy
+        if (
+            row["status"] not in {"completed", "superseded"}
+            or row["retention_state"] != "retain"
+            or row["parse_status"] not in {"complete", "partial"}
+            or not policy["allow_store"]
+            or not policy["allow_derive"]
+        ):
+            excluded += 1
+            continue
+        metadata: dict[str, Any] = {}
+        try:
+            parsed = json.loads(str(row["metadata_json"] or "{}"))
+            if isinstance(parsed, dict):
+                metadata = parsed
+        except json.JSONDecodeError:
+            metadata = {}
+        episode_no = metadata.get("episode_no", "unknown")
+        conversation_title = " ".join(str(row["title"] or "Untitled conversation").split())[:80]
+        episode_title = " ".join(str(row["episode_title"] or "Untitled episode").split())[:80]
+        print(
+            f"run_id={row['id']} conversation_id={row['conversation_id']} "
+            f"episode_no={episode_no} episode_id={row['episode_id']} "
+            f"status={row['status']} model={row['model_label']} "
+            f"model_version={row['model_version']} created_at={row['created_at']}"
+        )
+        print(f"  conversation={conversation_title} episode={episode_title}")
+        listed += 1
+        if listed >= limit:
+            break
+
+    print(
+        f"Listed {listed} saved run(s); {excluded} ineligible run(s) excluded. "
+        "Output text is not displayed."
+    )
+    return 0
+
 def _run_prepare(args: argparse.Namespace) -> int:
     database = Database(_database_path(args.database))
     output = _validate_output_path(args.output, database=database, reports=False)
@@ -354,6 +448,13 @@ def main(argv: list[str] | None = None) -> int:
             return _run_episodes(
                 _database_path(args.database),
                 workspace_id=args.workspace_id,
+                limit=args.limit,
+            )
+        if args.command == "runs":
+            return _run_saved_runs(
+                _database_path(args.database),
+                workspace_id=args.workspace_id,
+                conversation_id=args.conversation_id,
                 limit=args.limit,
             )
         if args.command == "prepare":
