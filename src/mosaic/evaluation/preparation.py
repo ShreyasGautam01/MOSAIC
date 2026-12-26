@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -47,7 +48,7 @@ def prepare_evaluation_dataset(
     create semantic runs, invoke a model, or change provider permissions.
     """
 
-    conversations: dict[str, dict] = {}
+    conversations: dict[str, dict[str, Any]] = {}
     source_hashes: dict[str, str] = {}
     cases: list[CaseAnnotation] = []
 
