@@ -12,12 +12,8 @@ from typing import Any
 from mosaic.db.database import Database
 from mosaic.repositories import json_compact, new_id, utc_now
 from mosaic.semantic.contracts import (
-    DecisionObservation,
     EpisodeAnalysisSubmission,
     EvidenceReference,
-    InteractionObservation,
-    ReasoningObservation,
-    SemanticAssertion,
     validate_episode_evidence,
 )
 
@@ -269,7 +265,6 @@ def persist_episode_analysis(
     *,
     workspace_id: str,
     conversation_id: str,
-    conversation: dict[str, Any],
     episode: dict[str, Any],
     analysis: EpisodeAnalysisSubmission,
     idempotency_key: str,
