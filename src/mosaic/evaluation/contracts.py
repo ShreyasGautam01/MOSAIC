@@ -6,7 +6,7 @@ from collections.abc import Mapping, Set
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from mosaic.schemas import Role
 
@@ -107,11 +107,26 @@ class CaseAnnotation(EvaluationContract):
     case_id: str = Field(min_length=1, max_length=128)
     conversation_id: str = Field(min_length=1, max_length=128)
     episode_no: int = Field(ge=1)
+    episode_message_ids: list[str] = Field(min_length=1, max_length=80)
     split: DatasetSplit
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     review_status: ReviewStatus = "draft"
     reviewer_ids: list[str] = Field(default_factory=list, max_length=5)
     records: list[ReferenceRecord] = Field(default_factory=list, max_length=1_000)
+
+    @field_validator("episode_message_ids", "reviewer_ids")
+    @classmethod
+    def validate_identifier_lists(cls, value: list[str]) -> list[str]:
+        if any(not item for item in value):
+            raise ValueError("identifier lists cannot contain blank values")
+        return value
+
+    @field_validator("episode_message_ids")
+    @classmethod
+    def unique_episode_message_ids(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("episode_message_ids must be unique")
+        return value
 
     @model_validator(mode="after")
     def validate_review_state(self) -> CaseAnnotation:
@@ -184,7 +199,11 @@ def validate_case_evidence(
 
     attachment_texts = attachment_text_by_id or {}
     attachment_links = attachment_message_ids_by_id or {}
-    episode_message_ids = set(message_text_by_id)
+    episode_message_ids = set(case.episode_message_ids)
+    if set(message_text_by_id) != episode_message_ids:
+        raise ValueError(
+            "Source message mapping must exactly match the selected episode's message IDs"
+        )
 
     for record in case.records:
         for evidence in record.evidence:
