@@ -11,6 +11,7 @@ from mosaic.evaluation.annotations import load_dataset_manifest
 from mosaic.evaluation.cli import main
 from mosaic.evaluation.contracts import (
     CaseAdjudication,
+    CaseAnnotation,
     EvaluationCaseSelection,
     EvaluationDataset,
     EvaluationSelection,
@@ -263,17 +264,17 @@ def test_run_command_exports_private_report_without_database_mutation(
             (workspace_id, conversation_id),
         ).fetchone()["id"])
 
-    case = {
-        "case_id": "cli-run-case-01",
-        "conversation_id": conversation_id,
-        "episode_no": 1,
-        "episode_message_ids": [str(value) for value in first_episode["message_ids"]],
-        "split": "development",
-        "pilot_category": "technical_problem_solving",
-        "source_sha256": source_sha256,
-        "review_status": "reviewed",
-        "reviewer_ids": ["annotator-1"],
-        "records": [
+    case = CaseAnnotation(
+        case_id="cli-run-case-01",
+        conversation_id=conversation_id,
+        episode_no=1,
+        episode_message_ids=[str(value) for value in first_episode["message_ids"]],
+        split="development",
+        pilot_category="technical_problem_solving",
+        source_sha256=source_sha256,
+        review_status="reviewed",
+        reviewer_ids=["annotator-1"],
+        records=[
             ReferenceRecord(
                 record_id="reference-summary-01",
                 record_type="episode_summary",
@@ -284,7 +285,7 @@ def test_run_command_exports_private_report_without_database_mutation(
                     message_id=assistant_message_id,
                     exact_span=exact_statement,
                 )],
-            ).model_dump(mode="json"),
+            ),
             ReferenceRecord(
                 record_id="reference-assertion-01",
                 record_type="assertion",
@@ -297,9 +298,9 @@ def test_run_command_exports_private_report_without_database_mutation(
                     message_id=assistant_message_id,
                     exact_span=exact_statement,
                 )],
-            ).model_dump(mode="json"),
+            ),
         ],
-    }
+    )
     dataset = EvaluationDataset(
         dataset_id="cli-run-pilot",
         dataset_version="1.0.0",
