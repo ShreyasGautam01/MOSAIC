@@ -16,6 +16,7 @@ from mosaic.evaluation.contracts import (
     EvaluationContract,
     EvaluationDataset,
     PredictionCase,
+    ReferenceEvidence,
     ReferenceRecord,
 )
 from mosaic.evaluation.matching import validate_case_adjudication
