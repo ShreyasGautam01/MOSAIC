@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -90,10 +91,14 @@ async def execute_semantic_archive_analysis(
         )
     if max_episodes is not None and max_episodes < 1:
         raise ValueError("max_episodes must be a positive integer when supplied")
+    if not settings.ollama_model.strip():
+        raise SemanticArchiveAnalysisError(
+            "No local model is configured. Set MOSAIC_OLLAMA_MODEL before starting semantic analysis."
+        )
 
     # The source provider is loaded and checked by the job-creation repository.
     # Resolve the provider first so other imported providers use their own policy.
-    with database.connect() as connection:
+    with closing(database.connect()) as connection:
         source = connection.execute(
             """SELECT provider,parse_status,retention_state
                FROM source_artifacts WHERE id=? AND workspace_id=?""",

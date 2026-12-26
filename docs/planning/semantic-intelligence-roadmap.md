@@ -49,6 +49,11 @@ Split by source conversation, not messages or episodes. Protect a holdout. Targe
 - Attachment evidence requires an exact quotation and must resolve to the current extraction. Persistence rechecks extraction-link identity, text hash, extractor policy, and the complete episode-message linkage snapshot inside the transaction.
 - Semantic derivation does not depend on attachment FTS permission. Indexing and derivation remain independent controls.
 - Attachments not extracted, empty, unsupported, stale, ambiguous, unresolved, or outside the episode are excluded. No binary attachment payload is passed to the model.
+- **SI-05 implemented:** a foreground CLI processes a stable source manifest one episode at a time, using the existing SQLite `processing_jobs` table for progress, retry state, cancellation, and resume.
+- Each episode has a deterministic job-scoped idempotency key. Semantic persistence completes before the job cursor advances; a crash between those operations replays the existing run without duplicate model inference or writes.
+- The worker claims a time-bounded lease to avoid concurrent processing. It checkpoints only at episode boundaries and rechecks source permissions before each episode.
+- Bounded invocations can use `--max-episodes`; Ctrl+C marks the job cancelled and preserves the last durable cursor.
+- Runbook: `docs/development/semantic-archive-analysis.md`.
 
 ## Next sequence
 
@@ -56,6 +61,6 @@ Split by source conversation, not messages or episodes. Protect a holdout. Targe
 2. Create source-conversation-level train/holdout splits and annotate attribution, objectives, constraints, claims/spans, decisions, corrections, outcomes, and open questions.
 3. Measure evidence validity, exact-span precision, attribution, explicit/inferred classification, unsupported inference, false merges, runtime, memory, storage, and failure recovery.
 4. Use pilot errors to prioritize semantic topic segmentation and attachment-derived knowledge evidence.
-5. Begin archive-wide resumable processing only after the bounded pilot has acceptable measured quality.
+5. Expand the bounded CLI pilot gradually after measured extraction quality is acceptable; do not enable archive-wide synthesis before source-level evaluation.
 
 Cross-conversation synthesis, semantic retrieval/reasoning, and adaptive evaluation remain dependent work packages. Do not interpret roadmap targets as achieved metrics.

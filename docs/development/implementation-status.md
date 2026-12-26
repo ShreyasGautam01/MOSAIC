@@ -47,6 +47,10 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - SI-04 supplies bounded, redacted extracted attachment text to episode analysis only when resolved relationship records link it to a selected episode message. Attachment evidence uses asset/extraction IDs and exact quotations.
 - The current extractor version, extraction-link identity, extracted-text hash, and full episode-message relationship set are rechecked inside the persistence transaction. Attachment FTS permission is not required for semantic derivation.
 
+- SI-05 adds the foreground `mosaic-analyse-chatgpt` CLI. It reuses SQLite `processing_jobs`, snapshots the source conversation manifest, and checkpoints each episode after its semantic run is durable.
+- The job uses deterministic per-episode idempotency keys. A crash after persistence but before checkpoint replays the existing run and does not duplicate model inference or semantic records.
+- It supports bounded batches (`--max-episodes`), Ctrl+C cancellation, retries from the last committed episode, and a stale-worker lease. It requires an explicit confirmation flag, source storage/derivation permissions, and a configured loopback Ollama model.
+
 ### Remaining limitations
 - Segmentation still uses the deterministic user-turn boundary heuristic; semantic topic segmentation is not implemented.
 - Attachment text can now support semantic observations and assertions. Creating knowledge candidates whose primary provenance is attachment text, semantic topic segmentation, and attachment-derived retrieval remain future work.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
@@ -39,7 +40,7 @@ def _run(database, settings, workspace_id, source_artifact_id, **kwargs):
     return asyncio.run(
         semantic_archive.execute_semantic_archive_analysis(
             database,
-            settings,
+            replace(settings, ollama_model="fixture-local-model"),
             workspace_id=workspace_id,
             source_artifact_id=source_artifact_id,
             confirm_semantic_analysis=True,
@@ -251,3 +252,29 @@ def test_semantic_archive_rejects_concurrent_worker_claim(
         begin_semantic_archive_analysis_job(
             database, workspace_id=workspace_id, job_id=job_id
         )
+
+def test_semantic_archive_requires_local_model_before_creating_job(
+    database: Database,
+    settings: Settings,
+    chatgpt_zip: bytes,
+) -> None:
+    workspace_id, source_id = _import_source(database, settings, chatgpt_zip)
+    with pytest.raises(
+        semantic_archive.SemanticArchiveAnalysisError,
+        match="No local model is configured",
+    ):
+        asyncio.run(
+            semantic_archive.execute_semantic_archive_analysis(
+                database,
+                settings,
+                workspace_id=workspace_id,
+                source_artifact_id=source_id,
+                confirm_semantic_analysis=True,
+            )
+        )
+    with database.connect() as connection:
+        count = connection.execute(
+            """SELECT COUNT(*) FROM processing_jobs
+               WHERE job_type='semantic_archive_analysis'"""
+        ).fetchone()[0]
+    assert count == 0
