@@ -28,9 +28,9 @@ def test_episode_prompt_contains_only_selected_source_messages() -> None:
     prompt, report = build_episode_analysis_prompt(
         _conversation(), _episode(), include_strategies=False
     )
-    assert '"message_id":"m1"' in prompt
-    assert '"message_id":"m2"' in prompt
-    assert '"message_id":"m3"' not in prompt
+    assert '"message_id": "m1"' in prompt
+    assert '"message_id": "m2"' in prompt
+    assert '"message_id": "m3"' not in prompt
     assert report["message_count"] == 2
 
 
