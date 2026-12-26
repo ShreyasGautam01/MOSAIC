@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, feature/initial-implementation, feature/mos-001-chatgpt-preflight, feature/mos-002-resumable-chatgpt-import]
+    branches: [main, feature/initial-implementation, feature/mos-001-chatgpt-preflight, feature/mos-002-resumable-chatgpt-import, feature/si-05-resumable-semantic-analysis]
 
 permissions:
   contents: read
