@@ -72,6 +72,7 @@ class EvidenceReference(SemanticModel):
             valid = (
                 self.attachment_asset_id is not None
                 and self.attachment_extraction_id is not None
+                and self.message_id is None
                 and self.experiment_run_id is None
             )
         else:
@@ -80,6 +81,7 @@ class EvidenceReference(SemanticModel):
                 and self.message_id is None
                 and self.attachment_asset_id is None
                 and self.attachment_extraction_id is None
+                and self.exact_span is None
             )
         if not valid:
             raise ValueError("Evidence locator fields do not match source_type")
@@ -174,6 +176,15 @@ class EpisodeAnalysisSubmission(SemanticModel):
     knowledge_items: list[KnowledgeCandidate] = Field(default_factory=list, max_length=200)
     open_questions: list[OpenQuestionObservation] = Field(default_factory=list, max_length=80)
     limitations: list[str] = Field(default_factory=list, max_length=30)
+
+    @field_validator("knowledge_items")
+    @classmethod
+    def models_cannot_self_confirm_knowledge(
+        cls, value: list[KnowledgeCandidate]
+    ) -> list[KnowledgeCandidate]:
+        if any(item.interpretation_class == "user_confirmed" for item in value):
+            raise ValueError("Model output cannot mark knowledge as user_confirmed")
+        return value
 
 
 def _referenced_message_ids(analysis: EpisodeAnalysisSubmission) -> set[str]:

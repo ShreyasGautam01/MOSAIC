@@ -147,3 +147,26 @@ def test_assertion_requires_evidence() -> None:
             assertion_text="A statement without evidence.", speaker_role="assistant",
             speech_act="asserted", evidence=[],
         )
+
+
+def test_attachment_evidence_rejects_unrelated_message_locator() -> None:
+    with pytest.raises(ValidationError, match="Evidence locator fields do not match source_type"):
+        EvidenceReference(
+            source_type="attachment_text", attachment_asset_id="asset-1",
+            attachment_extraction_id="extraction-1", message_id="message-1",
+        )
+
+
+def test_experiment_evidence_rejects_unvalidated_exact_span() -> None:
+    with pytest.raises(ValidationError, match="Evidence locator fields do not match source_type"):
+        EvidenceReference(
+            source_type="experiment_result", experiment_run_id="run-1",
+            exact_span="model-generated span",
+        )
+
+
+def test_model_cannot_mark_knowledge_as_user_confirmed() -> None:
+    analysis_data = _valid_analysis().model_dump()
+    analysis_data["knowledge_items"][0]["interpretation_class"] = "user_confirmed"
+    with pytest.raises(ValidationError, match="Model output cannot mark knowledge as user_confirmed"):
+        EpisodeAnalysisSubmission.model_validate(analysis_data)
