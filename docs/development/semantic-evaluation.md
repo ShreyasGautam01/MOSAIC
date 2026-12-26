@@ -125,7 +125,7 @@ Required validations:
 - non-empty, well-formed source SHA-256 values;
 - unique reviewer IDs;
 - valid typed evidence locators;
-- evidence IDs restricted to the selected episode;
+- evidence IDs restricted to the selected episode, whose complete message-ID set is stored in the case and compared exactly with the supplied source mapping;
 - exact evidence spans present in source text;
 - attachments linked to at least one message in the selected episode;
 - consistent split and source fingerprint for all cases belonging to one conversation;
