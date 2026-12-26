@@ -1,0 +1,50 @@
+{
+  "dataset_id": "synthetic-semantic-pilot",
+  "dataset_version": "1.0.0",
+  "annotation_schema_version": "1.0",
+  "created_at": "2026-12-26T12:00:00Z",
+  "cases": [
+    {
+      "case_id": "synthetic-sqlite-indexing-01",
+      "conversation_id": "synthetic-conversation-01",
+      "episode_no": 1,
+      "split": "development",
+      "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "review_status": "adjudicated",
+      "reviewer_ids": ["reviewer-a", "reviewer-b"],
+      "records": [
+        {
+          "record_id": "reference-assertion-01",
+          "record_type": "assertion",
+          "content": "Inspect the query plan before adding an index.",
+          "interpretation_class": "explicit",
+          "speaker_role": "assistant",
+          "importance": "important",
+          "evidence": [
+            {
+              "source_type": "message",
+              "message_id": "synthetic-message-02",
+              "exact_span": "Inspect the query plan before adding an index."
+            }
+          ]
+        },
+        {
+          "record_id": "reference-question-01",
+          "record_type": "interaction_observation",
+          "content": "The user asks how to index a SQLite table.",
+          "interpretation_class": "explicit",
+          "speaker_role": "user",
+          "semantic_label": "question:procedural",
+          "importance": "important",
+          "evidence": [
+            {
+              "source_type": "message",
+              "message_id": "synthetic-message-01",
+              "exact_span": "How should I index a SQLite table?"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
