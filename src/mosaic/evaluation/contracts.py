@@ -13,6 +13,14 @@ from mosaic.semantic.contracts import EvidenceReference
 
 DatasetSplit = Literal["development", "holdout"]
 ReviewStatus = Literal["draft", "reviewed", "adjudicated"]
+PilotCategory = Literal[
+    "technical_problem_solving",
+    "conceptual_learning",
+    "research",
+    "debugging",
+    "planning",
+    "everyday_conversation",
+]
 InterpretationClass = Literal["explicit", "inferred"]
 RecordImportance = Literal["critical", "important", "supplementary"]
 ReferenceRecordType = Literal[
@@ -116,6 +124,40 @@ class ReferenceRecord(EvaluationContract):
         return self
 
 
+class EvaluationCaseSelection(EvaluationContract):
+    """A user-selected conversation episode to include in a private pilot dataset."""
+
+    case_id: str = Field(min_length=1, max_length=128)
+    conversation_id: str = Field(min_length=1, max_length=128)
+    episode_no: int = Field(ge=1)
+    split: DatasetSplit
+    pilot_category: PilotCategory
+
+
+class EvaluationSelection(EvaluationContract):
+    """Bounded, versioned selection manifest used to scaffold an annotation dataset."""
+
+    selection_schema_version: Literal["1.0"] = "1.0"
+    dataset_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9_-]*$")
+    dataset_version: str = Field(min_length=1, max_length=32)
+    cases: list[EvaluationCaseSelection] = Field(min_length=1, max_length=5_000)
+
+    @model_validator(mode="after")
+    def validate_selection_integrity(self) -> EvaluationSelection:
+        case_ids = [case.case_id for case in self.cases]
+        if len(case_ids) != len(set(case_ids)):
+            raise ValueError("case_id values must be unique within a selection")
+        split_by_conversation: dict[str, DatasetSplit] = {}
+        for case in self.cases:
+            previous = split_by_conversation.setdefault(case.conversation_id, case.split)
+            if previous != case.split:
+                raise ValueError(
+                    "A conversation cannot appear in more than one dataset split: "
+                    f"{case.conversation_id}"
+                )
+        return self
+
+
 class CaseAnnotation(EvaluationContract):
     """Human annotation for one episode of one canonical conversation."""
 
@@ -124,6 +166,7 @@ class CaseAnnotation(EvaluationContract):
     episode_no: int = Field(ge=1)
     episode_message_ids: list[str] = Field(min_length=1, max_length=80)
     split: DatasetSplit
+    pilot_category: PilotCategory
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     review_status: ReviewStatus = "draft"
     reviewer_ids: list[str] = Field(default_factory=list, max_length=5)
@@ -237,7 +280,7 @@ class EvaluationDataset(EvaluationContract):
 
     dataset_id: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9_-]*$")
     dataset_version: str = Field(min_length=1, max_length=32)
-    annotation_schema_version: Literal["1.1"] = "1.1"
+    annotation_schema_version: Literal["1.2"] = "1.2"
     created_at: datetime
     cases: list[CaseAnnotation] = Field(min_length=1, max_length=5_000)
 
