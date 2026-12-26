@@ -274,3 +274,23 @@ def test_dataset_loader_enforces_manifest_size_limit(tmp_path: Path) -> None:
         handle.truncate(MAX_DATASET_MANIFEST_BYTES + 1)
     with pytest.raises(EvaluationDatasetLoadError, match="exceeds the"):
         load_dataset_manifest(manifest)
+
+
+def test_dataset_loader_rejects_duplicate_json_keys(tmp_path: Path) -> None:
+    manifest = tmp_path / "duplicate-keys.json"
+    manifest.write_text('{"dataset_id": "first", "dataset_id": "second"}', encoding="utf-8")
+    with pytest.raises(EvaluationDatasetLoadError, match="duplicate JSON object keys"):
+        load_dataset_manifest(manifest)
+
+
+def test_dataset_loader_handles_missing_manifest_without_exposing_path(tmp_path: Path) -> None:
+    missing = tmp_path / "private-location" / "missing.json"
+    with pytest.raises(EvaluationDatasetLoadError, match="unavailable") as error:
+        load_dataset_manifest(missing)
+    assert "private-location" not in str(error.value)
+
+
+def test_empty_reference_case_is_valid_for_negative_examples() -> None:
+    case = _case(records=[])
+    dataset = _dataset([case])
+    assert dataset.cases[0].records == []
