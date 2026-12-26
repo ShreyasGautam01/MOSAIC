@@ -56,6 +56,7 @@ def _case(**overrides: object) -> CaseAnnotation:
         "case_id": "case-1",
         "conversation_id": "conversation-1",
         "episode_no": 1,
+        "episode_message_ids": ["message-user", "message-assistant"],
         "split": "development",
         "source_sha256": "a" * 64,
         "review_status": "reviewed",
@@ -171,8 +172,20 @@ def test_dataset_creation_timestamp_must_be_timezone_aware() -> None:
 
 
 def test_message_evidence_must_resolve_within_selected_episode() -> None:
+    case = _case(episode_message_ids=["message-user"])
     with pytest.raises(ValueError, match="outside the selected episode"):
-        validate_case_evidence(_case(), {"message-user": MESSAGE_TEXT["message-user"]})
+        validate_case_evidence(case, {"message-user": MESSAGE_TEXT["message-user"]})
+
+
+def test_source_message_mapping_must_match_exact_episode_membership() -> None:
+    case = _case(episode_message_ids=["message-user"])
+    with pytest.raises(ValueError, match="exactly match the selected episode"):
+        validate_case_evidence(case, MESSAGE_TEXT)
+
+
+def test_episode_message_ids_must_be_unique() -> None:
+    with pytest.raises(ValidationError, match="episode_message_ids must be unique"):
+        _case(episode_message_ids=["message-user", "message-user"])
 
 
 def test_message_evidence_requires_an_exact_source_span() -> None:
