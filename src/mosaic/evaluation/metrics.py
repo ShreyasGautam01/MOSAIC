@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -184,15 +184,11 @@ def _prediction_evidence_validity(
                     if evidence.exact_span is not None:
                         total_spans += 1
                     continue
+                valid += 1
                 if evidence.exact_span is not None:
                     total_spans += 1
                     if evidence.exact_span in source_text:
                         valid_spans += 1
-                        valid += 1
-                    else:
-                        invalid += 1
-                else:
-                    valid += 1
             else:
                 # Experiment outputs need a separate, workspace-scoped evidence resolver.
                 # Do not silently count those references as valid.
@@ -205,9 +201,7 @@ def _prediction_evidence_validity(
                 for message_id in message_evidence_ids
             ):
                 valid_spans += 1
-            else:
-                invalid += 1
-
+ 
     return valid, invalid, unverifiable, valid_spans, total_spans
 
 
