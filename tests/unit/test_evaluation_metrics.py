@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from mosaic.evaluation.contracts import (
     CaseAdjudication,
+    ReferenceRecordType,
     CaseAnnotation,
     EvaluationDataset,
     PredictionCase,
@@ -18,6 +19,7 @@ from mosaic.evaluation.contracts import (
 from mosaic.evaluation.metrics import evaluate_case, evaluate_dataset
 from mosaic.evaluation.predictions import prediction_case_from_analysis
 from mosaic.semantic.contracts import (
+    InterpretationClass,
     DecisionObservation,
     EpisodeAnalysisSubmission,
     EvidenceReference,
@@ -26,7 +28,7 @@ from mosaic.semantic.contracts import (
     ReasoningObservation,
     SemanticAssertion,
 )
-from mosaic.schemas import KnowledgeCandidate
+from mosaic.schemas import KnowledgeCandidate, Role
 
 
 SOURCE_HASH = "a" * 64
@@ -86,11 +88,11 @@ def _reference_case(
 
 def _prediction_record(
     prediction_id: str,
-    record_type: str,
+    record_type: ReferenceRecordType,
     content: str,
     *,
-    interpretation_class: str = "explicit",
-    speaker_role: str | None = None,
+    interpretation_class: InterpretationClass = "explicit",
+    speaker_role: Role | None = None,
     labels: dict[str, str] | None = None,
     evidence: list[EvidenceReference] | None = None,
     quoted_span: str | None = None,
@@ -487,17 +489,24 @@ def test_prediction_normalizer_preserves_categories_and_is_deterministic() -> No
             source_message_ids=["m-user"],
         )],
     )
-    arguments = {
-        "case_id": "case-1",
-        "source_sha256": SOURCE_HASH,
-        "semantic_run_id": "run-001",
-        "prompt_version": "episode_semantic_prompt_v2",
-        "segmentation_version": "user_turn_boundary_v1",
-        "model_label": "fixture-model",
-        "analysis": analysis,
-    }
-    first = prediction_case_from_analysis(**arguments)
-    second = prediction_case_from_analysis(**arguments)
+    first = prediction_case_from_analysis(
+        case_id="case-1",
+        source_sha256=SOURCE_HASH,
+        semantic_run_id="run-001",
+        prompt_version="episode_semantic_prompt_v2",
+        segmentation_version="user_turn_boundary_v1",
+        model_label="fixture-model",
+        analysis=analysis,
+    )
+    second = prediction_case_from_analysis(
+        case_id="case-1",
+        source_sha256=SOURCE_HASH,
+        semantic_run_id="run-001",
+        prompt_version="episode_semantic_prompt_v2",
+        segmentation_version="user_turn_boundary_v1",
+        model_label="fixture-model",
+        analysis=analysis,
+    )
 
     assert first.output_sha256 == second.output_sha256
     assert [item.prediction_id for item in first.records] == [
@@ -573,14 +582,18 @@ def test_dataset_report_aggregates_counts_and_has_reproducible_identity() -> Non
         created_at=datetime(2026, 12, 26, tzinfo=timezone.utc),
         cases=[reference],
     )
-    arguments = {
-        "dataset": dataset,
-        "predictions": [prediction],
-        "adjudications": [adjudication],
-        "message_text_by_case": {"case-1": MESSAGE_TEXT},
-    }
-    report = evaluate_dataset(**arguments)
-    repeated = evaluate_dataset(**arguments)
+    report = evaluate_dataset(
+        dataset,
+        [prediction],
+        [adjudication],
+        message_text_by_case={"case-1": MESSAGE_TEXT},
+    )
+    repeated = evaluate_dataset(
+        dataset,
+        [prediction],
+        [adjudication],
+        message_text_by_case={"case-1": MESSAGE_TEXT},
+    )
 
     assert report.report_id == repeated.report_id
     assert report.case_count == 1
