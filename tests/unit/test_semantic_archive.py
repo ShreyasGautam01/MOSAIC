@@ -242,6 +242,7 @@ def test_semantic_archive_rejects_concurrent_worker_claim(
         source_artifact_id=source_id,
         prompt_version="episode_semantic_prompt_v2",
         segmentation_version="user_turn_boundary_v1",
+        pipeline_version="semantic_archive_episode_v1",
         include_strategies=True,
     )
     assert not completed

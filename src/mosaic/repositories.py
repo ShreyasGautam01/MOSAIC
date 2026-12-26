@@ -1834,6 +1834,7 @@ def create_semantic_archive_analysis_job(
     source_artifact_id: str,
     prompt_version: str,
     segmentation_version: str,
+    pipeline_version: str,
     include_strategies: bool,
     new_job: bool = False,
 ) -> tuple[str, bool]:
@@ -1908,42 +1909,48 @@ def create_semantic_archive_analysis_job(
             "provider": str(source["provider"]),
             "prompt_version": prompt_version,
             "segmentation_version": segmentation_version,
+            "pipeline_version": pipeline_version,
             "include_strategies": bool(include_strategies),
             "conversation_manifest": manifest,
             "manifest_hash": manifest_hash,
             "total_episodes": total_episodes,
         }
 
-        if not new_job:
-            previous = connection.execute(
-                """SELECT id,status,payload_json FROM processing_jobs
-                   WHERE workspace_id=? AND job_type=? AND entity_id=?
-                   ORDER BY created_at DESC LIMIT 1""",
-                (workspace_id, job_type, source_artifact_id),
-            ).fetchone()
-            if previous:
-                previous_payload = json.loads(previous["payload_json"])
-                comparable = (
-                    "schema_version",
-                    "source_artifact_id",
-                    "source_sha256",
-                    "provider",
-                    "prompt_version",
-                    "segmentation_version",
-                    "include_strategies",
-                    "manifest_hash",
-                    "total_episodes",
+        previous = connection.execute(
+            """SELECT id,status,payload_json FROM processing_jobs
+               WHERE workspace_id=? AND job_type=? AND entity_id=?
+               ORDER BY created_at DESC LIMIT 1""",
+            (workspace_id, job_type, source_artifact_id),
+        ).fetchone()
+        if previous and new_job:
+            if previous["status"] in {"queued", "running"}:
+                raise RuntimeError(
+                    "An existing semantic archive job is active. Resume or cancel it before creating a new job."
                 )
-                if any(previous_payload.get(key) != expected.get(key) for key in comparable):
-                    raise ValueError(
-                        "The source or semantic pipeline changed since the previous job. "
-                        "Review the source and pass --new-job to create a new processing run."
-                    )
-                if previous_payload.get("conversation_manifest") != manifest:
-                    raise ValueError(
-                        "The source conversation manifest changed. Pass --new-job to create a new run."
-                    )
-                return str(previous["id"]), previous["status"] == "completed"
+        elif previous:
+            previous_payload = json.loads(previous["payload_json"])
+            comparable = (
+                "schema_version",
+                "source_artifact_id",
+                "source_sha256",
+                "provider",
+                "prompt_version",
+                "segmentation_version",
+                "pipeline_version",
+                "include_strategies",
+                "manifest_hash",
+                "total_episodes",
+            )
+            if any(previous_payload.get(key) != expected.get(key) for key in comparable):
+                raise ValueError(
+                    "The source or semantic pipeline changed since the previous job. "
+                    "Review the source and pass --new-job to create a new processing run."
+                )
+            if previous_payload.get("conversation_manifest") != manifest:
+                raise ValueError(
+                    "The source conversation manifest changed. Pass --new-job to create a new run."
+                )
+            return str(previous["id"]), previous["status"] == "completed"
 
         job_id = new_id()
         payload = {

@@ -91,10 +91,6 @@ async def execute_semantic_archive_analysis(
         )
     if max_episodes is not None and max_episodes < 1:
         raise ValueError("max_episodes must be a positive integer when supplied")
-    if not settings.ollama_model.strip():
-        raise SemanticArchiveAnalysisError(
-            "No local model is configured. Set MOSAIC_OLLAMA_MODEL before starting semantic analysis."
-        )
 
     # The source provider is loaded and checked by the job-creation repository.
     # Resolve the provider first so other imported providers use their own policy.
@@ -111,6 +107,10 @@ async def execute_semantic_archive_analysis(
     if not provider_policy["allow_store"] or not provider_policy["allow_derive"]:
         raise PermissionError("The source requires local-storage and semantic-derivation permission")
     include_strategies = bool(provider_policy["allow_strategy_analysis"])
+    if not settings.ollama_model.strip():
+        raise SemanticArchiveAnalysisError(
+            "No local model is configured. Set MOSAIC_OLLAMA_MODEL before starting semantic analysis."
+        )
 
     job_id, already_completed = create_semantic_archive_analysis_job(
         database,
@@ -118,6 +118,7 @@ async def execute_semantic_archive_analysis(
         source_artifact_id=source_artifact_id,
         prompt_version="episode_semantic_prompt_v2",
         segmentation_version="user_turn_boundary_v1",
+        pipeline_version=PIPELINE_VERSION,
         include_strategies=include_strategies,
         new_job=new_job,
     )
