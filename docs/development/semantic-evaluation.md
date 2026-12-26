@@ -1,7 +1,7 @@
 # Semantic evaluation pilot and harness
 
-**Status:** EV-01 specification approved for implementation; EV-02 annotation contracts in progress  
-**Specification version:** 1.1  
+**Status:** EV-01–EV-04 implemented; EV-05 human-reviewed pilot is next  
+**Specification version:** 1.2  
 **Scope:** Evaluation of source-grounded episode-level semantic interpretation before cross-conversation synthesis  
 **Parent capability:** SI-01–SI-05 semantic analysis  
 **Data policy:** Private annotations and real transcripts remain local and untracked
@@ -278,3 +278,19 @@ The EV-03 evaluator uses a deliberately conservative human-adjudication protocol
 - The report identity is a deterministic hash of evaluator/schema versions, selected split, prediction output hashes and metadata, semantic run IDs, reviewers, adjudication protocol versions, and adjudicated links. The evaluator performs no inference, network access, filesystem access, or database mutation.
 
 The report is a reproducible scorecard, not proof of factual truth. A reference says what a human reviewer judged the conversation to contain; it does not independently verify claims made by speakers.
+
+
+## 14. EV-04 saved-run integration
+
+The saved-run adapter is a read-only boundary between the local semantic database and the deterministic evaluator.
+
+- Every selected case must have an explicit semantic-run ID. The adapter does not guess a latest run or select one by timestamp.
+- The run must belong to the same workspace and canonical conversation as the case. Source retention, parse status, storage permission and derivation permission are rechecked at evaluation time.
+- The source artifact fingerprint must equal the annotation's source SHA-256. The saved run's output JSON must hash to its stored output SHA-256.
+- The exact ordered `episode_messages` membership must match the annotation. The current deterministic segmentation and prompt versions must be supported.
+- Canonical message content, strategy-analysis permission and currently eligible attachment extraction inputs are recomputed against the run's stored semantic input hash. A changed message, attachment extraction, prompt/segmentation version or strategy permission blocks scoring.
+- Message speaker roles and exact evidence spans are revalidated. Attachment evidence must point to the current extraction and a message in the selected episode.
+- The adapter performs only reads. It does not invoke Ollama, create processing jobs, mutate semantic records, write evaluation reports or promote knowledge.
+- Integration tests compare counts for semantic runs, semantic observations, semantic evidence, knowledge items, audit events and processing jobs before and after evaluation.
+
+EV-04 is complete when the integration adapter and its source-integrity, permission-revocation and no-mutation tests pass the Python version matrix. A CLI and persisted report history are intentionally separate work.
