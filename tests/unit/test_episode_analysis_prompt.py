@@ -93,10 +93,11 @@ def test_episode_prompt_redacts_secrets_before_model_input() -> None:
 
 def test_episode_prompt_includes_redacted_attachment_text_and_provenance() -> None:
     secret = "ghp_" + "B" * 36
+    filename_secret = "ghp_" + "C" * 36
     attachments = [{
         "asset_id": "asset-1",
         "extraction_id": "extraction-1",
-        "original_name": "reference.txt",
+        "original_name": f"reference-{filename_secret}.txt",
         "extension": ".txt",
         "extraction_status": "extracted",
         "message_ids": ["m1"],
@@ -113,9 +114,11 @@ def test_episode_prompt_includes_redacted_attachment_text_and_provenance() -> No
     assert "asset-1" in prompt
     assert "extraction-1" in prompt
     assert secret not in prompt
+    assert filename_secret not in prompt
+    assert "reference-[REDACTED:github_token].txt" in prompt
     assert "[REDACTED:github_token]" in prompt
     assert report["attachment_count"] == 1
-    assert report["attachment_redactions_count"] == 1
+    assert report["attachment_redactions_count"] == 2
 
 
 def test_episode_prompt_rejects_attachment_linked_outside_episode() -> None:
