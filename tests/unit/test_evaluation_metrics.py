@@ -79,6 +79,7 @@ def _reference_case(
         episode_no=1,
         episode_message_ids=["m-user", "m-assistant"],
         split="development",
+        pilot_category="technical_problem_solving",
         source_sha256=source_sha256,
         review_status="reviewed",
         reviewer_ids=["annotator-a"],
@@ -585,7 +586,7 @@ def test_dataset_report_aggregates_counts_and_has_reproducible_identity() -> Non
     dataset = EvaluationDataset(
         dataset_id="semantic-pilot",
         dataset_version="1.0.0",
-        annotation_schema_version="1.1",
+        annotation_schema_version="1.2",
         created_at=datetime(2026, 12, 26, tzinfo=timezone.utc),
         cases=[reference],
     )
@@ -640,7 +641,7 @@ def test_dataset_reports_keep_development_and_holdout_separate() -> None:
     dataset = EvaluationDataset(
         dataset_id="semantic-pilot",
         dataset_version="1.0.0",
-        annotation_schema_version="1.1",
+        annotation_schema_version="1.2",
         created_at=datetime(2026, 12, 26, tzinfo=timezone.utc),
         cases=[development_reference, holdout_reference],
     )
