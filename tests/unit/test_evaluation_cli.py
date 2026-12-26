@@ -137,13 +137,13 @@ def test_prepare_command_rejects_output_outside_private_evaluation_directory(
     selection = EvaluationSelection(
         dataset_id="local-pilot",
         dataset_version="1.0.0",
-        cases=[{
-            "case_id": "pilot-technical-01",
-            "conversation_id": conversation_id,
-            "episode_no": 1,
-            "split": "development",
-            "pilot_category": "technical_problem_solving",
-        }],
+        cases=[EvaluationCaseSelection(
+            case_id="pilot-technical-01",
+            conversation_id=conversation_id,
+            episode_no=1,
+            split="development",
+            pilot_category="technical_problem_solving",
+        )],
     )
     selection_path = tmp_path / "selection.json"
     selection_path.write_text(selection.model_dump_json(), encoding="utf-8")
