@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from mosaic.config import Settings
 from mosaic.db.database import Database
 from mosaic.evaluation.annotations import load_dataset_manifest
 from mosaic.evaluation.cli import main
-from mosaic.evaluation.contracts import EvaluationSelection
+from mosaic.evaluation.contracts import EvaluationCaseSelection, EvaluationSelection
 from mosaic.repositories import get_conversation, ensure_default_workspace
 from mosaic.services import chatgpt_archive_import
 from mosaic.semantic.segmentation import segment_messages
@@ -57,7 +59,7 @@ def _table_counts(database: Database) -> dict[str, int]:
         }
 
 
-def test_validate_command_accepts_synthetic_dataset(capsys) -> None:
+def test_validate_command_accepts_synthetic_dataset(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["validate", "--dataset", str(FIXTURE_PATH)]) == 0
     output = capsys.readouterr().out
     assert "synthetic-semantic-pilot" in output
@@ -69,7 +71,7 @@ def test_prepare_command_creates_private_source_id_scaffold_without_transcript_t
     settings: Settings,
     chatgpt_zip: bytes,
     tmp_path: Path,
-    capsys,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace_id, source_artifact_id = _import_source(database, settings, chatgpt_zip)
     with database.connect() as connection:
@@ -83,13 +85,13 @@ def test_prepare_command_creates_private_source_id_scaffold_without_transcript_t
     selection = EvaluationSelection(
         dataset_id="local-pilot",
         dataset_version="1.0.0",
-        cases=[{
-            "case_id": "pilot-technical-01",
-            "conversation_id": conversation_id,
-            "episode_no": 1,
-            "split": "development",
-            "pilot_category": "technical_problem_solving",
-        }],
+        cases=[EvaluationCaseSelection(
+            case_id="pilot-technical-01",
+            conversation_id=conversation_id,
+            episode_no=1,
+            split="development",
+            pilot_category="technical_problem_solving",
+        )],
     )
     selection_path = tmp_path / "selection.json"
     selection_path.write_text(selection.model_dump_json(indent=2), encoding="utf-8")
@@ -161,7 +163,7 @@ def test_prepare_command_rejects_output_outside_private_evaluation_directory(
 
 def test_workspaces_command_lists_existing_workspace_read_only(
     database: Database,
-    capsys,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace_id = ensure_default_workspace(database)
     before = _table_counts(database)
