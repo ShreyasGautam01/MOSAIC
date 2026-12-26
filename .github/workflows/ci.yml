@@ -28,7 +28,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,attachments]"
       - name: Typecheck semantic evaluation
-        run: mypy src/mosaic/evaluation tests/unit/test_evaluation_contracts.py tests/unit/test_evaluation_metrics.py
+        run: mypy src/mosaic/evaluation tests/unit/test_evaluation_contracts.py tests/unit/test_evaluation_metrics.py tests/unit/test_evaluation_integration.py
       - name: Lint
         run: ruff check .
       - name: Compile
