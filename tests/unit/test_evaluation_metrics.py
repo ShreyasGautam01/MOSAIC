@@ -593,12 +593,14 @@ def test_dataset_report_aggregates_counts_and_has_reproducible_identity() -> Non
         dataset,
         [prediction],
         [adjudication],
+        split="development",
         message_text_by_case={"case-1": MESSAGE_TEXT},
     )
     repeated = evaluate_dataset(
         dataset,
         [prediction],
         [adjudication],
+        split="development",
         message_text_by_case={"case-1": MESSAGE_TEXT},
     )
 
@@ -622,5 +624,79 @@ def test_dataset_report_rejects_missing_prediction_or_adjudication() -> None:
             dataset,
             predictions=[],
             adjudications=[_adjudication()],
+            split="development",
             message_text_by_case={"case-1": MESSAGE_TEXT},
+        )
+
+
+
+def test_dataset_reports_keep_development_and_holdout_separate() -> None:
+    development_reference = _reference_case(case_id="case-development")
+    holdout_reference = _reference_case(case_id="case-holdout").model_copy(update={
+        "split": "holdout",
+        "review_status": "adjudicated",
+        "reviewer_ids": ["annotator-a", "annotator-b"],
+    })
+    dataset = EvaluationDataset(
+        dataset_id="semantic-pilot",
+        dataset_version="1.0.0",
+        annotation_schema_version="1.1",
+        created_at=datetime(2026, 12, 26, tzinfo=timezone.utc),
+        cases=[development_reference, holdout_reference],
+    )
+    development_prediction = _prediction_case(case_id="case-development")
+    holdout_prediction = _prediction_case(
+        case_id="case-holdout",
+        semantic_run_id="run-holdout",
+    )
+    development_adjudication = _adjudication(case_id="case-development")
+    holdout_adjudication = _adjudication(
+        case_id="case-holdout",
+        semantic_run_id="run-holdout",
+    )
+
+    development_report = evaluate_dataset(
+        dataset,
+        [development_prediction],
+        [development_adjudication],
+        split="development",
+        message_text_by_case={"case-development": MESSAGE_TEXT},
+    )
+    holdout_report = evaluate_dataset(
+        dataset,
+        [holdout_prediction],
+        [holdout_adjudication],
+        split="holdout",
+        message_text_by_case={"case-holdout": MESSAGE_TEXT},
+    )
+
+    assert development_report.split == "development"
+    assert development_report.case_count == 1
+    assert development_report.semantic_run_ids == ["run-001"]
+    assert holdout_report.split == "holdout"
+    assert holdout_report.case_count == 1
+    assert holdout_report.semantic_run_ids == ["run-holdout"]
+    assert development_report.report_id != holdout_report.report_id
+
+
+def test_dataset_report_rejects_prediction_from_another_split() -> None:
+    development_reference = _reference_case(case_id="case-development")
+    holdout_reference = _reference_case(case_id="case-holdout").model_copy(update={
+        "split": "holdout",
+        "review_status": "adjudicated",
+        "reviewer_ids": ["annotator-a", "annotator-b"],
+    })
+    dataset = EvaluationDataset(
+        dataset_id="semantic-pilot",
+        dataset_version="1.0.0",
+        created_at=datetime(2026, 12, 26, tzinfo=timezone.utc),
+        cases=[development_reference, holdout_reference],
+    )
+    with pytest.raises(ValueError, match="cover exactly"):
+        evaluate_dataset(
+            dataset,
+            [_prediction_case(case_id="case-holdout")],
+            [_adjudication(case_id="case-holdout")],
+            split="development",
+            message_text_by_case={"case-development": MESSAGE_TEXT},
         )
