@@ -548,7 +548,14 @@ def test_adjudication_rejects_duplicate_reference_and_prediction_matches() -> No
 
 def test_adjudication_rejects_incomplete_review() -> None:
     with pytest.raises(ValidationError, match="must be marked complete"):
-        _adjudication()
+        CaseAdjudication(
+            case_id="case-1",
+            semantic_run_id="run-001",
+            review_protocol_version="1.0",
+            reviewer_ids=["reviewer-a", "reviewer-b"],
+            review_complete=False,
+            matches=[],
+        )
 
 
 def test_matching_rejects_a_cross_type_record_pair() -> None:
