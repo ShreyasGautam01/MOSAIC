@@ -35,6 +35,22 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Objective response provider attribution is derived from the prepared context packet, not a client field; destination and source-transfer policies are rechecked before response persistence, and each session accepts one response.
 - React UI for Overview, Import, Conversations, Knowledge review, message/attachment search, and ChatGPT full-text indexing permissions.
 
+## Semantic intelligence workstream (SI)
+
+### Implemented in the current semantic feature branch
+- SI-01 strict Pydantic contracts for episode analysis: attributed interaction events, assertions, visible reasoning observations, decisions, knowledge candidates, open questions, and typed evidence locators.
+- Server-side validation rejects message IDs outside the episode, exact quotations absent from their cited messages, mismatched speaker roles, malformed attachment/experiment locators, and model attempts to mark knowledge as user-confirmed.
+- SI-02 bounded single-episode prompt construction with canonical-order checks, 80-message / 40,000-character episode limits, a 12,000-character per-message limit, credential-like redaction, and no silent truncation.
+- Optional Ollama structured-output support for the episode-analysis schema, restricted to loopback.
+- Local API and React workspace preview for one selected deterministic episode. The preview is schema- and source-validated but **not persisted**; no new semantic database migration is included yet.
+
+### Remaining limitations
+- Episode boundaries still use the existing deterministic user-turn heuristic. The preview does not claim semantic segmentation or prove that every resulting slice is a coherent topic.
+- Semantic analysis of attachment text is not yet implemented.
+- Preview results, semantic run metadata, interaction observations, and speaker-attributed assertions are not persisted.
+- Cross-conversation consolidation, relationship discovery, archive-wide jobs, and multi-hop reasoning remain unimplemented.
+- The older whole-conversation local-analysis action remains available as a separate existing path.
+
 ## Not implemented yet
 
 - Claude and Gemini export adapters. These require real, redacted, versioned fixtures before claims of support.
@@ -43,7 +59,7 @@ This document distinguishes implemented behaviour from the product roadmap. It i
 - Semantic processing of extracted attachment text, embeddings and knowledge candidate generation; current attachment search is lexical FTS5 only.
 - Dependency-aware source deletion and full data-retention UI.
 - Semantic embeddings, vector retrieval, knowledge graph relationship suggestions, and cross-conversation consolidation.
-- Rich episode-level analysis, disagreement resolution, strategy comparison, and model performance ledger.
+- Fully persisted/versioned episode analysis, semantic segmentation beyond the user-turn heuristic, disagreement resolution, strategy comparison, and model performance ledger.
 - Objectives and parallel/sequential/adversarial coordination UI.
 - Experiment design/runner, benchmark suite management, and evidence-gated procedure promotion.
 - Browser companion. No provider page scraping, DOM access, cookies, auto-fill, or auto-submit is included.

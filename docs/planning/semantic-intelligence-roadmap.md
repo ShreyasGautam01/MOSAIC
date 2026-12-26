@@ -44,3 +44,10 @@ Split by source conversation, not messages or episodes. Protect a holdout. Targe
 3. SI-02 episode analysis without a DB migration until persistence mapping is reviewed.
 4. SI-03 persistence and migration tests.
 5. Pilot on diverse conversations before archive-wide processing.
+
+
+## Implementation update — 2026-12-26
+
+- **SI-01 implemented:** strict Pydantic output contracts, typed evidence locators, source-message membership and exact-span checks, speaker-role checks, and self-confirmation rejection. No database migration was needed for this contract-only slice.
+- **SI-02 implemented as a preview vertical slice:** bounded prompt generation, local Ollama structured output, source/role validation, derivation/strategy permission checks, API endpoint, and React preview UI.
+- **Not yet complete:** semantic episode boundary discovery, persistent/versioned semantic runs and observations, attachment-text semantic analysis, resumable whole-archive orchestration, and cross-conversation synthesis. The current preview deliberately does not persist its output.

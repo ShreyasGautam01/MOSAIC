@@ -59,7 +59,9 @@ async def _analyse_structured(
         raise LocalModelUnavailable(
             "Local Ollama request failed; use manual analysis instead"
         ) from exc
-    content = body.get("message", {}).get("content")
+    if not isinstance(body, dict) or not isinstance(body.get("message"), dict):
+        raise LocalModelUnavailable("Local model returned an unexpected response shape")
+    content = body["message"].get("content")
     if not isinstance(content, str):
         raise LocalModelUnavailable("Local model returned an unexpected response shape")
     try:
