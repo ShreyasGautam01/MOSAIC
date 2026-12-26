@@ -34,6 +34,7 @@ def prediction_case_from_analysis(
     model_label: str,
     analysis: EpisodeAnalysisSubmission | dict[str, object],
     model_version: str = "unknown",
+    stored_output_sha256: str | None = None,
 ) -> PredictionCase:
     """Normalize one saved EpisodeAnalysisSubmission without invoking inference.
 
@@ -45,7 +46,10 @@ def prediction_case_from_analysis(
     parsed = EpisodeAnalysisSubmission.model_validate(analysis)
     payload = parsed.model_dump(mode="json")
     canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    output_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    computed_output_sha256 = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    output_sha256 = stored_output_sha256 or computed_output_sha256
+    if len(output_sha256) != 64 or any(character not in "0123456789abcdef" for character in output_sha256):
+        raise ValueError("Stored semantic output hash must be a lowercase SHA-256 digest")
     records: list[PredictionRecord] = []
     counters: dict[str, int] = {}
 
