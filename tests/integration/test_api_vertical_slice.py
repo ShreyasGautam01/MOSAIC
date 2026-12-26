@@ -1542,7 +1542,7 @@ def test_attachment_text_change_invalidates_episode_analysis_idempotency(
 def test_episode_analysis_rechecks_attachment_episode_link_inside_persistence_transaction(
     client, chatgpt_zip, monkeypatch
 ) -> None:
-    from mosaic.semantic.contracts import EpisodeAnalysisSubmission, EvidenceReference, SemanticAssertion
+    from mosaic.semantic.contracts import EpisodeAnalysisSubmission
 
     _import_zip(client, chatgpt_zip)
     conversation_id = client.get("/api/v1/conversations").json()[0]["id"]
@@ -1551,10 +1551,6 @@ def test_episode_analysis_rechecks_attachment_episode_link_inside_persistence_tr
     user_message_id = next(
         item["id"] for item in conversation["messages"]
         if item["id"] in episodes[0]["message_ids"] and item["role"] == "user"
-    )
-    assistant_message_id = next(
-        item["id"] for item in conversation["messages"]
-        if item["id"] in episodes[0]["message_ids"] and item["role"] == "assistant"
     )
     later_user_id = next(
         item["id"] for item in conversation["messages"]
@@ -1573,22 +1569,10 @@ def test_episode_analysis_rechecks_attachment_episode_link_inside_persistence_tr
                 "UPDATE attachment_references SET message_id=? WHERE asset_id=?",
                 (later_user_id, "asset-toc-tou"),
             )
+        # The attachment was part of the prompt even though the model omits
+        # a citation. Persistence must still verify the original linkage snapshot.
         return EpisodeAnalysisSubmission(
-            episode_summary="The source relationship changes while analysis runs.",
-            assertions=[SemanticAssertion(
-                assertion_text="Cites the attachment.",
-                speaker_role="assistant",
-                speech_act="reported",
-                evidence=[
-                    EvidenceReference(source_type="message", message_id=assistant_message_id),
-                    EvidenceReference(
-                        source_type="attachment_text",
-                        attachment_asset_id="asset-toc-tou",
-                        attachment_extraction_id="extract-toc-tou",
-                        exact_span="Current attachment evidence text.",
-                    ),
-                ],
-            )],
+            episode_summary="The source relationship changes while analysis runs."
         )
 
     monkeypatch.setattr("mosaic.api.analyse_episode_with_ollama", fake_analyse)

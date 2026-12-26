@@ -58,7 +58,21 @@ type EpisodePreviewResponse = {
   candidate_knowledge_count?: number; semantic_observation_count?: number;
   semantic_evidence_count?: number; idempotent_replay?: boolean;
   analysis: EpisodeAnalysis;
-  redaction_report: { redactions_count: number; detected_secret_types: string[] };
+  redaction_report: {
+    redactions_count: number;
+    detected_secret_types: string[];
+    attachment_count?: number;
+    attachment_characters?: number;
+    attachment_redactions_count?: number;
+    attachment_source_report?: {
+      reference_count: number;
+      included_asset_count: number;
+      excluded_reference_count: number;
+      excluded_reasons: Record<string, number>;
+      extractor_name: string | null;
+      extractor_version: string | null;
+    };
+  };
   notice: string;
 };
 type ProviderPolicy = {
@@ -488,6 +502,9 @@ export default function App() {
 
 function EpisodePreviewPanel({ result }: { result: EpisodePreviewResponse }) {
   const analysis = result.analysis;
+  const attachmentReport = result.redaction_report.attachment_source_report;
+  const includedAttachments = result.redaction_report.attachment_count ?? 0;
+  const excludedAttachments = attachmentReport?.excluded_reference_count ?? 0;
   const sourceLinks = (ids: string[]) => (
     <div className="semantic-source-links">
       {ids.map((id) => <a key={id} href={`#message-${id}`}>Open source <code>{id.slice(0, 12)}</code></a>)}
@@ -512,6 +529,14 @@ function EpisodePreviewPanel({ result }: { result: EpisodePreviewResponse }) {
       <span className={`semantic-preview-status ${result.persisted ? 'is-saved' : ''}`}>{result.persisted ? 'Saved as candidates' : 'Validated · not saved'}</span>
     </div>
     <p className="semantic-preview-summary">{analysis.episode_summary}</p>
+    <small className="semantic-attachment-source-note">
+      {includedAttachments > 0
+        ? `${includedAttachments} extracted attachment${includedAttachments === 1 ? '' : 's'} included`
+        : 'No extracted attachment text was included'}
+      {excludedAttachments > 0
+        ? ` · ${excludedAttachments} attachment reference${excludedAttachments === 1 ? '' : 's'} excluded`
+        : ''}
+    </small>
     {analysis.intent_summary && <div className="semantic-preview-intent"><b>Intent</b><p>{analysis.intent_summary}</p></div>}
     {analysis.topic_labels.length > 0 && <div className="semantic-topic-list">{analysis.topic_labels.map((topic) => <span key={topic}>{topic}</span>)}</div>}
 
