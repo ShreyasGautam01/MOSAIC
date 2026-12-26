@@ -97,6 +97,18 @@ class ReferenceRecord(EvaluationContract):
             )
         if any(not key.strip() or not value.strip() for key, value in self.labels.items()):
             raise ValueError("Reference record label keys and values cannot be blank")
+        required_labels = {
+            "interaction_observation": {"event_type"},
+            "assertion": {"speech_act"},
+            "reasoning_observation": {"behaviour", "outcome_assessment"},
+            "knowledge_item": {"kind", "scope"},
+        }.get(self.record_type, set())
+        missing_labels = required_labels - set(self.labels)
+        if missing_labels:
+            raise ValueError(
+                f"{self.record_type} reference records are missing required labels: "
+                + ", ".join(sorted(missing_labels))
+            )
         if self.record_type == "decision" and self.decision_state is None:
             raise ValueError("Decision reference records require decision_state")
         if self.record_type != "decision" and self.decision_state is not None:
